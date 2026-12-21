@@ -1,0 +1,54 @@
+{
+  "name": "@self-deprecated/slipway",
+  "version": "0.1.0",
+  "description": "Push apps, mockups, steering questions, and copy drafts from AI agents to your phone.",
+  "license": "MIT",
+  "homepage": "https://slipway.link",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/self-deprecated/slipway.git"
+  },
+  "bugs": {
+    "url": "https://github.com/self-deprecated/slipway/issues"
+  },
+  "keywords": [
+    "slipway",
+    "ai",
+    "agents",
+    "preview",
+    "deploy",
+    "ios",
+    "self-hosting",
+    "tailscale"
+  ],
+  "type": "module",
+  "bin": {
+    "slipway": "bin/slipway.js"
+  },
+  "files": [
+    "bin/slipway.js",
+    "dist",
+    "skill",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/cli.ts serve",
+    "build": "node scripts/build-npm.mjs",
+    "prepublishOnly": "npm run check && npm run build",
+    "test": "node --test test/*.test.ts",
+    "test:sandbox": "SLIPWAY_SANDBOX=systemd node --test test/*.test.ts",
+    "typecheck": "tsc",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

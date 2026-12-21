@@ -1,0 +1,7 @@
+node_modules/
+dist/
+cloud/node_modules/
+cloud/.wrangler/
+cloud/.cloudflare/
+cloud/dist/
+result

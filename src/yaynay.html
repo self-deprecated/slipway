@@ -1,0 +1,841 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Yay/Nay</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f3f2ee; --card: #fff; --raised: #f7f6f2; --text: #17171b; --muted: #6c6c75; --faint: #9a9aa3; --line: #00000014;
+    --yay: #188a4a; --nay: #cf3f3f; --accent: #3459d6;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111114; --card: #1c1c21; --raised: #24242a; --text: #f2f2f5; --muted: #a2a2ad; --faint: #6e6e78; --line: #ffffff17; --yay: #3cc47a; --nay: #ff6b6b; --accent: #7b9cff; }
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body { margin: 0; color: var(--text); min-height: 100dvh; display: flex; flex-direction: column; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  .wrap { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 16px; }
+  .wrap.wide { max-width: 1080px; }
+  button { font: inherit; color: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--card); border-radius: 12px; min-height: 44px; padding: 0 14px; display: inline-flex; align-items: center; gap: 8px; }
+  button:hover { border-color: var(--faint); }
+  button:disabled { opacity: .35; cursor: default; }
+  kbd { font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 1px 5px; background: var(--raised); min-width: 20px; text-align: center; }
+  .touch kbd { display: none; }
+
+  #top { position: sticky; top: 0; z-index: 3; background: var(--bg); }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 0 10px; }
+  header h1 { font-size: 15px; margin: 0; }
+  header .left { color: var(--muted); font-size: 13px; flex: 1; white-space: nowrap; }
+  .rate { font-size: 12px; color: var(--muted); padding: 4px 10px; border-radius: 99px; border: 1px solid var(--line); white-space: nowrap; }
+  .rate b { color: var(--text); font-weight: 650; }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; box-shadow: 0 1px 2px #0000000a, 0 8px 24px #00000010; touch-action: pan-y; position: relative; transition: transform .16s ease, opacity .16s ease; }
+  .card.dragging { transition: none; }
+  .card.leave-yay { transform: translateX(60px) rotate(3deg); opacity: 0; }
+  .card.leave-nay { transform: translateX(-60px) rotate(-3deg); opacity: 0; }
+  .card.leave-maybe { transform: translateY(30px); opacity: 0; }
+  .stamp { position: absolute; top: 14px; padding: 2px 10px; border: 3px solid; border-radius: 8px; font-weight: 800; font-size: 22px; opacity: 0; pointer-events: none; z-index: 2; }
+  .stamp.yay { left: 14px; color: var(--yay); transform: rotate(-10deg); }
+  .stamp.nay { right: 14px; color: var(--nay); transform: rotate(10deg); }
+  .media { background: #000; display: flex; overflow-x: auto; scroll-snap-type: x mandatory; }
+  .media img, .media video { flex: none; width: 100%; max-height: 46vh; object-fit: contain; scroll-snap-align: center; display: block; }
+  .media img { cursor: zoom-in; }
+  .count { font-size: 12px; color: var(--muted); padding: 6px 20px 0; }
+  .text { padding: 18px 20px 20px; }
+  .kicker { font-size: 12px; color: var(--faint); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .chip { color: var(--muted); background: var(--raised); border-radius: 6px; padding: 2px 7px; }
+  .question { font-size: clamp(20px, 2.6vw, 26px); font-weight: 750; line-height: 1.22; margin: 10px 0 0; letter-spacing: -.01em; text-wrap: balance; }
+  .title { font-weight: 620; margin: 14px 0 0; }
+  .hook { color: var(--muted); margin: 4px 0 0; line-height: 1.45; }
+  .details { margin: 14px 0 0; padding: 12px 14px; background: var(--raised); border-radius: 10px; line-height: 1.5; font-size: 15px; white-space: pre-wrap; }
+  .details.clamped { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+  .more { margin-top: 6px; min-height: 32px; border: 0; background: none; padding: 0; color: var(--accent); font-size: 14px; }
+  .open { margin-top: 14px; color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; min-height: 44px; }
+  @media (min-width: 980px) {
+    .card.split { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: stretch; }
+    .card.split .media { align-items: center; }
+    .card.split .media img, .card.split .media video { max-height: 70vh; }
+  }
+
+  .answer { padding: 12px 0 10px; }
+  /* Yay/Nay stays in reach under a tall card; a choice's options are too tall to stick. */
+  .answer:has(.yn) { position: sticky; bottom: 0; background: linear-gradient(to bottom, transparent, var(--bg) 14px); }
+  .yn { display: grid; grid-template-columns: 1fr .75fr 1fr; gap: 10px; }
+  .yn button { min-height: 54px; justify-content: center; font-weight: 700; font-size: 17px; }
+  .yn .nay { color: var(--nay); } .yn .yay { color: var(--yay); } .yn .maybe { color: var(--muted); font-weight: 550; }
+  .options { display: grid; gap: 8px; }
+  .options button { min-height: 50px; text-align: left; font-weight: 600; justify-content: flex-start; padding: 10px 14px; line-height: 1.3; }
+  .options button span { flex: 1; }
+  .options .skip { color: var(--muted); font-weight: 500; min-height: 40px; }
+  .compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 14px; }
+  .compare-item { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--raised); }
+  .compare-item .thumb { position: relative; background: #000; aspect-ratio: 16 / 10; display: grid; place-items: center; overflow: hidden; cursor: zoom-in; }
+  .compare-item .thumb img, .compare-item .thumb video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .compare-item .info { padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+  .compare-item .head { display: flex; align-items: center; gap: 8px; font-weight: 650; }
+  .compare-item .desc { font-size: 13px; color: var(--muted); line-height: 1.35; }
+  .compare-item .actions { display: flex; gap: 6px; margin-top: auto; padding-top: 6px; }
+  .compare-item .pick { flex: 1; justify-content: center; font-weight: 650; min-height: 40px; background: var(--card); }
+  .compare-item .inspect { min-height: 40px; font-size: 13px; color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; padding: 0 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+  .zoom .pick-zoom { bottom: calc(54px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); background: #3459d6; border-color: #3459d6; font-weight: 650; }
+  .answer .chosen { background: #3459d6; border-color: #3459d6; color: #fff; }
+  .answer .yn .yay.chosen { background: #188a4a; border-color: #188a4a; color: #fff; }
+  .answer .yn .nay.chosen { background: #cf3f3f; border-color: #cf3f3f; color: #fff; }
+  .answer .maybe.chosen, .answer .skip.chosen { background: #6c6c75; border-color: #6c6c75; color: #fff; }
+  .answer .chosen kbd { color: #fff; background: #ffffff33; border-color: #ffffff55; }
+  .answer .unchosen { opacity: .45; transition: opacity .15s; }
+  .kicker .other { margin-left: auto; display: flex; gap: 6px; }
+  .kicker .other button { min-height: 32px; font-size: 13px; color: var(--muted); border-style: dashed; padding: 0 10px; }
+  .replybox textarea { width: 100%; font: inherit; font-size: 16px; color: inherit; background: var(--card); border: 1px solid var(--accent); border-radius: 12px; padding: 10px 12px; resize: vertical; min-height: 84px; }
+  .replybox .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+  .replybox .hint { flex: 1; font-size: 13px; color: var(--faint); }
+  .replybox .send { background: #3459d6; border-color: #3459d6; color: #fff; font-weight: 600; }
+  .replybox .send kbd { color: #fff; background: #ffffff33; border-color: #ffffff55; }
+  .kicker .unclear.chosen { background: #b7791f; border-color: #b7791f; color: #fff; }
+  .kicker .unclear.chosen kbd { color: #fff; background: #ffffff33; border-color: #ffffff55; }
+  .reasons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
+  .reasons .why { font-size: 13px; color: var(--muted); margin-right: 4px; }
+  .reasons button { min-height: 34px; border-radius: 99px; font-size: 14px; padding: 0 10px; }
+  .reasons input { flex: 1; min-width: 200px; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--accent); border-radius: 10px; padding: 8px 10px; }
+  /* Where your answers are: on their way, delivered, or stuck. Under the header, on every screen. */
+  .delivery { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; padding: 6px 6px 6px 12px; min-height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); font-size: 14px; line-height: 1.35; }
+  .delivery[hidden] { display: none; }
+  .delivery .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--faint); }
+  .delivery .what { flex: 1; min-width: 0; }
+  .delivery small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+  .delivery button { flex: none; min-height: 36px; }
+  .delivery.ok .dot { background: var(--yay); }
+  .delivery.busy .dot { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+  .delivery.bad { border-color: color-mix(in srgb, var(--nay) 50%, transparent); }
+  .delivery.bad .dot { background: var(--nay); }
+  @keyframes pulse { 50% { opacity: .3; } }
+  footer { display: flex; gap: 10px; padding: 6px 0 14px; }
+  footer button { flex: 1; justify-content: center; font-size: 15px; }
+  .legend { text-align: center; font-size: 12px; color: var(--faint); padding: 0 0 18px; display: flex; flex-wrap: wrap; gap: 4px 14px; justify-content: center; }
+  .touch .legend { display: none; }
+  .empty { text-align: center; padding: 18vh 0 4vh; color: var(--muted); }
+  .empty h2 { color: var(--text); margin: 0 0 8px; }
+  .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 8px 14px; border-radius: 10px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; z-index: 5; }
+  .toast.show { opacity: 1; }
+  /* An image full screen, to zoom into: fitted at first, scrolled around once it's bigger than the screen. */
+  .zoom { position: fixed; inset: 0; width: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #000; color: #fff; }
+  .zoom::backdrop { background: #000; }
+  .zoom .pan { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; touch-action: pan-x pan-y; }
+  .zoom .fit { display: grid; place-items: center; min-width: 100%; min-height: 100%; }
+  .zoom img { display: block; max-width: none; cursor: zoom-in; user-select: none; -webkit-user-drag: none; }
+  .zoom.in img { cursor: zoom-out; }
+  .zoom button { position: absolute; z-index: 1; color: #fff; background: #0009; border-color: #ffffff30; }
+  .zoom .close { top: calc(12px + env(safe-area-inset-top)); right: 12px; }
+  .zoom .prev, .zoom .next { top: 50%; transform: translateY(-50%); font-size: 22px; }
+  .zoom .prev { left: 12px; } .zoom .next { right: 12px; }
+  .zoom .hint { position: absolute; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); transform: translateX(-50%); font-size: 12px; background: #0009; border-radius: 8px; padding: 4px 10px; pointer-events: none; white-space: nowrap; }
+  .zoom kbd { color: #ddd; background: #ffffff1a; border-color: #ffffff33; }
+  header .view { min-height: 36px; font-size: 14px; }
+  /* History: every answer, the latest first. */
+  .filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
+  .filters button { min-height: 34px; border-radius: 99px; font-size: 14px; padding: 0 12px; }
+  .filters button[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--bg); }
+  .day { font-size: 12px; font-weight: 650; color: var(--faint); text-transform: uppercase; letter-spacing: .04em; margin: 18px 0 6px; }
+  .past { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; }
+  .past .body { flex: 1; min-width: 0; }
+  .past .q { font-weight: 620; line-height: 1.3; }
+  .past .sub { color: var(--muted); font-size: 14px; margin-top: 2px; }
+  .past .said { margin-top: 6px; font-size: 14px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .past .said .chip { margin-right: 6px; }
+  .past .meta { font-size: 12px; color: var(--faint); margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 8px; }
+  .past .meta a { color: var(--accent); }
+  .badge { flex: none; min-width: 64px; text-align: center; font-size: 13px; font-weight: 700; padding: 4px 8px; border-radius: 8px; background: var(--raised); color: var(--muted); overflow: hidden; text-overflow: ellipsis; max-width: 120px; white-space: nowrap; }
+  .badge.yay { color: var(--yay); background: color-mix(in srgb, var(--yay) 14%, transparent); }
+  .badge.nay { color: var(--nay); background: color-mix(in srgb, var(--nay) 14%, transparent); }
+  .badge.choice, .badge.reply { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .badge.unclear { color: #b7791f; background: #b7791f24; }
+  .past .thumb { flex: none; width: 64px; height: 64px; min-height: 0; border-radius: 8px; overflow: hidden; background: #000; cursor: zoom-in; padding: 0; border: 0; }
+  .past .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .past .thumb.clip { display: grid; place-items: center; color: #fff; font-size: 20px; cursor: default; }
+  .more-history { display: flex; justify-content: center; padding: 8px 0 24px; }
+  @media (max-width: 520px) { .past .badge { min-width: 52px; } .past .thumb { width: 56px; height: 56px; } }
+</style>
+</head>
+<body>
+<div class="wrap" id="top">
+  <header><h1>Yay/Nay</h1><span class="left" id="left"></span><span id="rate" class="rate" hidden></span><button id="view" class="view"></button></header>
+  <div id="delivery" class="delivery" role="status" hidden></div>
+</div>
+<div class="wrap" id="main"></div>
+<div id="toast" class="toast" role="status"></div>
+<dialog id="zoom" class="zoom" aria-label="Image"></dialog>
+<script>
+"use strict";
+// After a nay: why, each with its key. Neutral defaults for general/design cards; video reasons for video stages.
+const VIDEO_REASONS = [["weak hook", "w"], ["off-topic", "t"], ["boring", "b"], ["bad visual", "v"], ["too long", "l"]];
+const NEUTRAL_REASONS = [["wrong direction", "w"], ["too busy", "b"], ["layout", "l"], ["copy", "c"], ["broken", "x"]];
+const VIDEO_STAGES = new Set(["pitch", "storyboard", "clip"]);
+function reasonsFor(card) {
+  if (card?.reasons?.length) return card.reasons.map((r, i) => [r, String(i + 1)]);
+  return VIDEO_STAGES.has(card?.stage) ? VIDEO_REASONS : NEUTRAL_REASONS;
+}
+const params = new URLSearchParams(location.search);
+// Phones hide the key hints; a key press brings them back (an iPad with a keyboard, say).
+if (matchMedia("(pointer: coarse)").matches) document.documentElement.classList.add("touch");
+let cards = [];
+let rates = {};
+const history = []; // answered this visit, newest last: {card, verdict}
+let deliveries = []; // where answers are, per batch: GET deliveries
+let deliveryTimer;
+let reasonFor = null; // a nay or unclear just given, for its reason or note
+let noting = false; // the note field is open
+let replying = false; // the reply box is open, in place of the answers
+let showAll = false; // long details expanded
+let busy = false; // a card is animating out
+// The history (/yaynay#history): every answer, the latest first, fetched a page at a time.
+let past = null; // { answers, next } once loaded
+let pastFilter = "all";
+const showingHistory = () => location.hash === "#history";
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null && v !== false) node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) node.append(c);
+  return node;
+};
+const kbd = (key) => el("kbd", {}, key);
+
+async function call(method, route, body) {
+  const res = await fetch(`/yaynay/api/${route}`, {
+    method,
+    headers: { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+let toastTimer;
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 2400);
+}
+
+const media = (c, file) => `/yaynay/api/batches/${encodeURIComponent(c.batch)}/media/${encodeURIComponent(file)}`;
+const verdictRoute = (c) => `batches/${encodeURIComponent(c.batch)}/cards/${c.id}/verdict`;
+const hostOf = (url) => { try { return new URL(url).host; } catch { return "link"; } };
+
+async function load() {
+  try {
+    const data = await call("GET", `deck${params.get("batch") ? `?batch=${encodeURIComponent(params.get("batch"))}` : ""}`);
+    cards = data.cards;
+    rates = data.rates;
+  } catch (err) {
+    toast(err.message);
+  }
+  render();
+}
+
+function renderHeader(card) {
+  $("left").textContent = cards.length ? `${cards.length} left` : "";
+  const channel = card?.channel ?? history.at(-1)?.card.channel;
+  const pill = $("rate");
+  pill.hidden = !channel;
+  if (!channel) return;
+  const r = rates[channel];
+  const n = r ? r.yay + r.nay : 0;
+  pill.title = "Like rate: yay / (yay + nay) in this channel";
+  pill.replaceChildren(`${channel} · `, n ? el("b", {}, `${Math.round((100 * r.yay) / n)}% yay`) : "no votes yet", n ? ` of ${n}` : "");
+}
+
+function render() {
+  if (showingHistory()) return renderHistory();
+  const card = cards[0];
+  renderHeader(card);
+  $("view").replaceChildren("History", kbd("H"));
+  $("view").title = "Everything you've answered";
+  const main = $("main");
+  main.classList.toggle("wide", !!card?.media?.length);
+  $("top").classList.toggle("wide", !!card?.media?.length);
+  const footer = el("footer", {},
+    el("button", { onclick: undo, disabled: !history.length, title: "Undo the last answer" }, "↶ Undo", kbd("Z")),
+  );
+  if (!card) {
+    main.replaceChildren(
+      el("div", { class: "empty" },
+        el("h2", {}, "All caught up"),
+        el("p", {}, history.length ? "Your answers go to the agents on their own; the line above says where they are." : "Nothing to answer right now."),
+        el("button", { onclick: load }, "Check again"),
+      ),
+      reasonsRow() ?? "",
+      footer,
+    );
+    return;
+  }
+  const inBatch = cards.filter((c) => c.batch === card.batch).length;
+  const long = (card.details ?? "").length > 500;
+  const richCompare = !!card.options?.some((o) => o.media?.length || o.url || o.app || o.description);
+  main.classList.toggle("wide", !!card.media?.length || richCompare);
+  $("top").classList.toggle("wide", !!card.media?.length || richCompare);
+  const compareGrid = richCompare
+    ? el("div", { class: "compare-grid" },
+        card.options.map((o, i) => {
+          const first = o.media?.[0];
+          const isVid = first && /\.(mp4|mov)$/.test(first);
+          const thumb = first
+            ? el("div", { class: "thumb", onclick: () => !isVid && openZoom(card, first, o) },
+                isVid
+                  ? el("video", { src: media(card, first), controls: true, playsinline: true, preload: "metadata" })
+                  : el("img", { src: media(card, first), alt: o.label, title: "Inspect full screen" }))
+            : null;
+          return el("div", { class: "compare-item" },
+            thumb,
+            el("div", { class: "info" },
+              el("div", { class: "head" }, i < 9 ? kbd(String(i + 1)) : null, el("span", {}, o.label)),
+              o.description ? el("div", { class: "desc" }, o.description) : null,
+              el("div", { class: "actions" },
+                el("button", { class: "pick", "data-answer": o.id, onclick: () => answer({ verdict: "choice", choice: o.id }) }, "Pick ", o.label),
+                o.url ? el("a", { class: "inspect", href: o.url, target: "_blank", rel: "noopener" }, "Open ↗") : null,
+                !o.url && first && !isVid ? el("button", { class: "inspect", onclick: () => openZoom(card, first, o) }, "Zoom") : null,
+              ),
+            ),
+          );
+        }),
+      )
+    : null;
+  const node = el("article", { class: `card${card.media?.length ? " split" : ""}` },
+    el("div", { class: "stamp yay" }, "YAY"), el("div", { class: "stamp nay" }, "NAY"),
+    card.media?.length
+      ? el("div", { class: "media" },
+          card.media.map((f) => (/\.(mp4|mov)$/.test(f)
+            ? el("video", { src: media(card, f), controls: true, playsinline: true, preload: "metadata" })
+            : el("img", { src: media(card, f), alt: card.title ?? "", title: "Zoom in", onclick: () => Date.now() - draggedAt > 300 && openZoom(card, f) }))))
+      : null,
+    el("div", { class: "text" },
+      el("div", { class: "kicker" },
+        el("span", { class: "chip" }, card.channel), el("span", { class: "chip" }, card.stage),
+        el("span", { title: card.batch }, inBatch > 1 ? `${inBatch} left in this batch` : "last in this batch"),
+        card.media?.length > 1 ? el("span", {}, `· ${card.media.length} images, scroll them`) : null,
+        // On the card, beside the question they're about, and away from the answers.
+        el("span", { class: "other" },
+          el("button", { class: "reply", onclick: openReply, title: "Answer in your own words" }, kbd("R"), "✎ Reply"),
+          el("button", { class: "unclear", "data-answer": "unclear", onclick: () => answer({ verdict: "unclear" }), title: "Don't understand the question? The agent asks again, more plainly" }, kbd("E"), "Unclear?"),
+        ),
+      ),
+      el("h2", { class: "question" }, card.question),
+      card.title ? el("div", { class: "title" }, card.title) : null,
+      card.hook ? el("div", { class: "hook" }, card.hook) : null,
+      card.details ? el("div", { class: `details${long && !showAll ? " clamped" : ""}` }, card.details) : null,
+      long ? el("button", { class: "more", onclick: toggleDetails }, showAll ? "Show less" : "Show all", kbd("D")) : null,
+      card.url ? el("a", { class: "open", href: card.url, target: "_blank", rel: "noopener" }, `Open ${hostOf(card.url)} ↗`, kbd("O")) : null,
+      compareGrid,
+    ),
+  );
+  const buttons = replying
+    ? replyBox(card)
+    : card.options
+    ? el("div", { class: "options" },
+        ...(richCompare ? [] : card.options.map((o, i) => el("button", { "data-answer": o.id, onclick: () => answer({ verdict: "choice", choice: o.id }) }, i < 9 ? kbd(String(i + 1)) : null, el("span", {}, o.label)))),
+        el("button", { class: "skip", "data-answer": "maybe", onclick: () => answer({ verdict: "maybe" }) }, kbd("S"), el("span", {}, "Skip")),
+      )
+    : el("div", { class: "yn" },
+        el("button", { class: "nay", "data-answer": "nay", onclick: () => answer({ verdict: "nay" }) }, kbd("←"), "Nay"),
+        el("button", { class: "maybe", "data-answer": "maybe", onclick: () => answer({ verdict: "maybe" }) }, kbd("↓"), "Maybe"),
+        el("button", { class: "yay", "data-answer": "yay", onclick: () => answer({ verdict: "yay" }) }, "Yay", kbd("→")),
+      );
+  const legend = el("div", { class: "legend" },
+    card.options ? el("span", {}, kbd("1"), "–", kbd(String(Math.min(9, card.options.length))), " pick") : el("span", {}, kbd("←"), " nay ", kbd("→"), " yay ", kbd("↓"), " maybe"),
+    el("span", {}, kbd("S"), " skip"), el("span", {}, kbd("R"), " reply"), el("span", {}, kbd("H"), " history"), el("span", {}, kbd("E"), " unclear"), el("span", {}, kbd("Z"), " undo"), el("span", {}, kbd("⏎"), " send now"),
+  );
+  main.replaceChildren(node, el("div", { class: "answer" }, buttons, reasonsRow() ?? ""), footer, legend);
+  swipe(node, card);
+  (document.querySelector(".replybox textarea") ?? noteField())?.focus();
+}
+
+function openReply() {
+  replying = true;
+  render();
+  document.querySelector(".replybox")?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+// Your own answer, in words. On a phone, the keyboard's mic dictates into it.
+function replyBox(card) {
+  const box = el("textarea", { rows: 3, maxlength: 4000, placeholder: "Your answer, in your own words" });
+  const submit = () => {
+    const text = box.value.trim();
+    if (!text) return box.focus();
+    replying = false;
+    answer({ verdict: "reply", note: text });
+  };
+  box.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
+    if (e.key === "Escape") { replying = false; render(); }
+  });
+  return el("div", { class: "replybox" },
+    box,
+    el("div", { class: "row" },
+      el("span", { class: "hint" }, document.documentElement.classList.contains("touch") ? "Tap the keyboard's mic to dictate." : "Shift+Enter for a new line."),
+      el("button", { onclick: () => { replying = false; render(); } }, "Cancel", kbd("Esc")),
+      el("button", { class: "send", onclick: submit }, "Send reply", kbd("⏎")),
+    ),
+  );
+}
+
+const noteField = () => document.querySelector(".reasons input");
+
+// After a nay: why, if you care to say; after an unclear: what was unclear. Answering the next card skips it.
+function reasonsRow() {
+  if (!reasonFor) return null;
+  const target = reasonFor;
+  const unclear = target.verdict.verdict === "unclear";
+  const label = target.card.title ?? target.card.question;
+  const short = label.length > 36 ? label.slice(0, 35) + "…" : label;
+  const row = el("div", { class: "reasons" }, el("span", { class: "why", title: label }, unclear ? `Unclear on “${short}”. What was unclear?` : `Nay on “${short}” — why?`));
+  if (noting) {
+    const input = el("input", { placeholder: "Note for the agent, Enter to add, Esc to cancel", maxlength: 1000 });
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" && input.value.trim()) give(target, { note: input.value.trim() });
+      if (e.key === "Escape") { noting = false; render(); }
+    });
+    row.append(input);
+  } else {
+    row.append(
+      ...(unclear ? [] : reasonsFor(target.card).map(([reason, key]) => el("button", { onclick: () => give(target, { reason }) }, kbd(key.toUpperCase()), reason))),
+      el("button", { onclick: () => { noting = true; render(); } }, kbd("N"), "+ note"),
+    );
+  }
+  return row;
+}
+
+async function give(target, extra) {
+  reasonFor = null;
+  noting = false;
+  render();
+  try {
+    await call("PUT", verdictRoute(target.card), { ...target.verdict, ...extra });
+    Object.assign(target.verdict, extra);
+    toast(extra.note ? "Note added" : `Nay · ${extra.reason}`);
+  } catch (err) { toast(err.message); }
+}
+
+function answer(verdict) {
+  const card = cards[0];
+  if (!card || busy) return;
+  busy = true;
+  // The answer lights up (whether clicked, tapped or keyed), then the card moves on.
+  const chosen = document.querySelector(`#main [data-answer="${CSS.escape(verdict.choice ?? verdict.verdict)}"]`);
+  chosen?.classList.add("chosen");
+  document.querySelectorAll(".answer [data-answer]").forEach((b) => b !== chosen && b.classList.add("unchosen"));
+  const leave = { choice: "yay", unclear: "maybe", reply: "yay" }[verdict.verdict] ?? verdict.verdict;
+  setTimeout(() => document.querySelector(".card")?.classList.add(`leave-${leave}`), 220);
+  setTimeout(() => { busy = false; commit(card, verdict); }, 380);
+}
+
+async function commit(card, verdict) {
+  cards.shift();
+  const entry = { card, verdict };
+  history.push(entry);
+  reasonFor = verdict.verdict === "nay" || verdict.verdict === "unclear" ? entry : null;
+  noting = false;
+  replying = false;
+  showAll = false;
+  bump(card.channel, verdict.verdict, 1);
+  render();
+  try {
+    await call("PUT", verdictRoute(card), verdict);
+    refreshDeliveries();
+  } catch (err) {
+    toast(`Not saved: ${err.message}`);
+    history.splice(history.indexOf(entry), 1);
+    if (reasonFor === entry) reasonFor = null;
+    bump(card.channel, verdict.verdict, -1);
+    cards.unshift(card);
+    render();
+  }
+}
+
+function bump(channel, verdict, by) {
+  if (verdict !== "yay" && verdict !== "nay") return;
+  const r = (rates[channel] ??= { yay: 0, nay: 0 });
+  r[verdict] += by;
+}
+
+async function undo() {
+  const entry = history.pop();
+  if (!entry) return;
+  if (reasonFor === entry) reasonFor = null;
+  noting = false;
+  replying = false;
+  cards.unshift(entry.card);
+  bump(entry.card.channel, entry.verdict.verdict, -1);
+  render();
+  try {
+    await call("DELETE", verdictRoute(entry.card));
+    refreshDeliveries();
+  } catch (err) {
+    // Reconcile if the server rejected the undo.
+    cards.shift();
+    history.push(entry);
+    bump(entry.card.channel, entry.verdict.verdict, 1);
+    render();
+    toast(`Undo failed: ${err.message}`);
+  }
+}
+
+// The status line. Answers go to the agent on their own (finished, or 20 s after the last), so this
+// only says where they are; "Send now" is there while some are on their way. Polled while they are.
+async function refreshDeliveries() {
+  clearTimeout(deliveryTimer);
+  if (document.hidden) return; // back on the page polls again
+  try {
+    deliveries = (await call("GET", "deliveries")).deliveries;
+  } catch {} // keep the last
+  renderDelivery();
+  deliveryTimer = setTimeout(refreshDeliveries, sendable().length ? 2000 : 30000);
+}
+
+const sendable = () => deliveries.filter((d) => d.state === "sending" || d.state === "failed");
+const answers = (n) => (n === 1 ? "1 answer" : `${n} answers`);
+const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+function inTime(iso) {
+  const s = iso ? Math.ceil((Date.parse(iso) - Date.now()) / 1000) : 0;
+  return s <= 2 ? "now" : s < 90 ? `in ${s} s` : `at ${clock(iso)}`;
+}
+
+function renderDelivery() {
+  const of = (state) => deliveries.filter((d) => d.state === state);
+  const total = (list) => list.reduce((n, d) => n + d.pending, 0);
+  const soonest = (list) => list.map((d) => d.due).filter(Boolean).sort()[0];
+  const [failed, sending, saved] = [of("failed"), of("sending"), of("saved")];
+  const last = deliveries.map((d) => d.delivered).filter(Boolean).sort().at(-1);
+  let tone, text, detail;
+  if (failed.length) [tone, text, detail] = ["bad", `Couldn't reach the agent with ${answers(total(failed))}. Trying again ${inTime(soonest(failed))}.`, failed[0].error];
+  else if (sending.length) [tone, text] = ["busy", `Sending ${answers(total(sending))} to the agent ${inTime(soonest(sending))}…`];
+  else if (saved.length) [tone, text] = ["info", `${answers(total(saved))} saved. The agent gets ${total(saved) === 1 ? "it" : "them"} when it next checks in.`];
+  else if (last) [tone, text] = ["ok", `Delivered to the agent at ${clock(last)}`];
+  const box = $("delivery");
+  box.hidden = !tone;
+  if (!tone) return;
+  box.className = `delivery ${tone}`;
+  box.replaceChildren(
+    ...[
+      el("span", { class: "dot" }),
+      el("span", { class: "what" }, text, detail ? el("small", { title: detail }, detail) : null),
+      sendable().length ? el("button", { onclick: send, title: "Send these answers to the agent now" }, "Send now", kbd("⏎")) : null,
+    ].filter(Boolean), // replaceChildren would print a null as "null"
+  );
+}
+
+async function send() {
+  const batches = sendable().map((d) => d.batch);
+  if (!batches.length) return;
+  try {
+    const results = await Promise.all(batches.map((b) => call("POST", `batches/${encodeURIComponent(b)}/send`)));
+    const failed = results.find((r) => r.delivery?.state === "failed");
+    toast(failed ? `Not delivered: ${failed.delivery.error}` : "Sent to the agent");
+  } catch (err) {
+    toast(`Not sent: ${err.message}`);
+  }
+  refreshDeliveries();
+}
+
+// --- History ---------------------------------------------------------------------------------------
+
+const FILTERS = [["all", "All"], ["yay", "Yay"], ["nay", "Nay"], ["maybe", "Maybe / skip"], ["choice", "Picked"], ["reply", "Replies"], ["unclear", "Unclear"]];
+
+async function loadHistory(more = false) {
+  try {
+    const page = await call("GET", `history${more && past?.next ? `?before=${encodeURIComponent(past.next)}` : ""}`);
+    past = more && past ? { answers: [...past.answers, ...page.answers], next: page.next } : page;
+  } catch (err) {
+    toast(err.message);
+    past ??= { answers: [], next: undefined };
+  }
+  if (showingHistory()) render();
+}
+
+// What you said, short: Yay, Nay, Maybe (Skip on a choice card), the option you picked, Reply or Unclear.
+function said(c) {
+  const v = c.verdict.verdict;
+  if (v === "choice") return c.options?.find((o) => o.id === c.verdict.choice)?.label ?? c.verdict.choice;
+  if (v === "maybe" && c.options) return "Skipped";
+  return v[0].toUpperCase() + v.slice(1);
+}
+
+function dayOf(iso) {
+  const d = new Date(iso);
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return d.toLocaleDateString([], { weekday: days < 7 ? "long" : undefined, day: "numeric", month: "long", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+}
+
+function renderHistory() {
+  const main = $("main");
+  main.classList.remove("wide");
+  $("top").classList.remove("wide");
+  $("rate").hidden = true;
+  $("view").replaceChildren("← Deck", kbd("H"));
+  $("view").title = "Back to the cards to answer";
+  if (!past) {
+    $("left").textContent = "History";
+    main.replaceChildren(el("div", { class: "empty" }, el("p", {}, "Loading…")));
+    return;
+  }
+  const shown = past.answers.filter((c) => pastFilter === "all" || c.verdict.verdict === pastFilter);
+  $("left").textContent = `History · ${past.answers.length}${past.next ? "+" : ""} answers`;
+  const filters = el("div", { class: "filters", role: "group", "aria-label": "Show" },
+    FILTERS.map(([id, label]) => el("button", { "aria-pressed": String(pastFilter === id), onclick: () => { pastFilter = id; render(); } }, label)));
+  const rows = [];
+  let day = "";
+  for (const c of shown) {
+    const d = dayOf(c.verdict.at);
+    if (d !== day) rows.push(el("div", { class: "day" }, (day = d)));
+    rows.push(pastRow(c));
+  }
+  main.replaceChildren(
+    filters,
+    ...(rows.length ? rows : [el("div", { class: "empty" }, el("p", {}, past.answers.length ? "None of these in what's loaded." : "Nothing answered yet."))]),
+    past.next ? el("div", { class: "more-history" }, el("button", { onclick: () => loadHistory(true) }, "Show older")) : "",
+  );
+}
+
+function pastRow(c) {
+  const v = c.verdict;
+  const image = c.media?.find((f) => !/\.(mp4|mov)$/.test(f));
+  const thumb = image
+    ? el("button", { class: "thumb", title: "Zoom in", onclick: () => openZoom(c, image) }, el("img", { src: media(c, image), alt: "Zoom in", loading: "lazy" }))
+    : c.media?.length ? el("span", { class: "thumb clip", title: "A clip" }, "▶") : null;
+  return el("div", { class: "past" },
+    el("span", { class: `badge ${v.verdict}`, title: said(c) }, said(c)),
+    el("div", { class: "body" },
+      el("div", { class: "q" }, c.question),
+      c.title ? el("div", { class: "sub" }, c.title) : null,
+      v.reason || v.note ? el("div", { class: "said" }, v.reason ? el("span", { class: "chip" }, v.reason) : null, v.note ? `“${v.note}”` : null) : null,
+      el("div", { class: "meta" },
+        el("span", {}, `${c.channel} · ${c.stage}`),
+        el("span", { title: new Date(v.at).toLocaleString() }, clock(v.at)),
+        el("span", { title: v.flushed ? `At ${new Date(v.flushed).toLocaleString()}` : "" }, v.flushed ? "with the agent" : "not with the agent yet"),
+        c.url ? el("a", { href: c.url, target: "_blank", rel: "noopener" }, `${hostOf(c.url)} ↗`) : null,
+      ),
+    ),
+    thumb,
+  );
+}
+
+function toggleView() {
+  location.hash = showingHistory() ? "" : "#history";
+}
+
+window.addEventListener("hashchange", () => {
+  if (showingHistory()) loadHistory(); // fresh each time: answers given since are in it
+  render();
+  scrollTo(0, 0);
+});
+$("view").addEventListener("click", toggleView);
+
+function toggleDetails() {
+  showAll = !showAll;
+  render();
+}
+
+// An image full screen. Click (or double-tap) toggles fitted and close up, around where you clicked; pinch, or
+// Ctrl-scroll, zooms by as much as you like; scrolling pans. Esc closes it, ← and → go through the card's images.
+let draggedAt = 0; // when a drag to answer ended: its click doesn't open an image
+let zoom = null; // while open: { card, files, at, scale, fit: {w, h}, close, max, step, setScale, resized }
+function openZoom(card, file, option = null) {
+  const sourceMedia = option?.media?.length ? option.media : card.media;
+  const files = sourceMedia.filter((f) => !/\.(mp4|mov)$/.test(f));
+  zoom = { card, files, at: Math.max(0, files.indexOf(file)), option };
+  const dialog = $("zoom");
+  const step = (by) => { zoom.at = (zoom.at + by + files.length) % files.length; showZoomed(); };
+  const many = files.length > 1;
+  zoom.step = many ? step : null;
+  // The controls stay put (and focused) while ‹ › swap the image under them.
+  dialog.replaceChildren(
+    el("div", { class: "pan" }),
+    el("button", { class: "close", onclick: () => dialog.close(), "aria-label": "Close" }, "✕", kbd("Esc")),
+    many ? el("button", { class: "prev", onclick: () => step(-1), "aria-label": "Previous image" }, "‹") : null,
+    many ? el("button", { class: "next", onclick: () => step(1), "aria-label": "Next image" }, "›") : null,
+    option && cards[0]?.id === card.id
+      ? el("button", { class: "pick-zoom", onclick: () => { dialog.close(); answer({ verdict: "choice", choice: option.id }); } }, `Pick ${option.label}`)
+      : null,
+    el("div", { class: "hint" }, document.documentElement.classList.contains("touch") ? "Double-tap or pinch to zoom" : "Click to zoom · Ctrl-scroll for more · scroll to look around"),
+  );
+  if (!dialog.open) dialog.showModal();
+  showZoomed();
+}
+
+function showZoomed() {
+  const dialog = $("zoom");
+  const img = el("img", { src: media(zoom.card, zoom.files[zoom.at]), alt: zoom.card.title ?? "", draggable: "false" });
+  const pan = el("div", { class: "pan" }, el("div", { class: "fit" }, img));
+  dialog.querySelector(".pan").replaceWith(pan);
+  zoom.scale = 1;
+  const fitted = () => {
+    if (!img.naturalWidth || !img.isConnected) return; // an image stepped past before it loaded
+    // The whole screen, scrollbars or not: they come and go with the zoom.
+    const ratio = Math.min(pan.offsetWidth / img.naturalWidth, pan.offsetHeight / img.naturalHeight);
+    zoom.fit = { w: img.naturalWidth * ratio, h: img.naturalHeight * ratio };
+    // Close up: every pixel of the image, or 2.5 times the fitted size if that's more.
+    zoom.close = Math.max(2.5, img.naturalWidth / zoom.fit.w);
+    zoom.max = Math.max(8, zoom.close * 2);
+    setScale(zoom.scale);
+  };
+  // Zoomed to `scale` times the fitted size, keeping the point under (x, y) on screen where it was.
+  const setScale = (scale, x = pan.clientWidth / 2, y = pan.clientHeight / 2) => {
+    if (!zoom.fit) return;
+    const before = img.getBoundingClientRect();
+    const fx = before.width ? (x - before.left) / before.width : 0.5;
+    const fy = before.height ? (y - before.top) / before.height : 0.5;
+    zoom.scale = Math.min(zoom.max, Math.max(1, scale));
+    img.style.width = `${zoom.fit.w * zoom.scale}px`;
+    img.style.height = `${zoom.fit.h * zoom.scale}px`;
+    dialog.classList.toggle("in", zoom.scale > 1);
+    const after = img.getBoundingClientRect();
+    pan.scrollLeft += after.left + fx * after.width - x;
+    pan.scrollTop += after.top + fy * after.height - y;
+  };
+  zoom.setScale = setScale;
+  img.addEventListener("load", fitted);
+  if (img.complete) fitted();
+  zoom.resized?.disconnect();
+  zoom.resized = new ResizeObserver(fitted);
+  zoom.resized.observe(pan, { box: "border-box" });
+  // A mouse clicks; a finger double-taps, so a single tap can't zoom by accident while you pan.
+  let tapped = 0;
+  img.addEventListener("click", (e) => {
+    const finger = e.pointerType ? e.pointerType !== "mouse" : document.documentElement.classList.contains("touch");
+    if (finger && Date.now() - tapped > 350) return void (tapped = Date.now());
+    tapped = 0;
+    setScale(zoom.scale > 1 ? 1 : zoom.close, e.clientX, e.clientY);
+  });
+  pan.addEventListener("wheel", (e) => {
+    if (!e.ctrlKey) return; // a trackpad pinch arrives as a Ctrl-scroll
+    e.preventDefault();
+    setScale(zoom.scale * Math.exp(-e.deltaY / 100), e.clientX, e.clientY);
+  }, { passive: false });
+  // Two fingers zoom the image, not the page; one still scrolls it.
+  const spread = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  let pinch = null;
+  let fingers = 0;
+  pan.addEventListener("touchstart", (e) => {
+    fingers = e.touches.length;
+    pinch = fingers === 2 ? { spread: spread(e.touches), scale: zoom.scale } : null;
+  }, { passive: true });
+  pan.addEventListener("touchmove", (e) => {
+    if (e.touches.length !== 2) { pinch = null; return; }
+    e.preventDefault();
+    const x = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+    const y = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+    if (!pinch) pinch = { spread: spread(e.touches), scale: zoom.scale };
+    else setScale(pinch.scale * spread(e.touches) / pinch.spread, x, y);
+  }, { passive: false });
+  pan.addEventListener("touchend", (e) => { fingers = e.touches.length; pinch = null; });
+  // Safari's trackpad pinch. (On a phone Safari sends these for a pinch too: the touches above handle it.)
+  let gesture = 1;
+  pan.addEventListener("gesturestart", (e) => { e.preventDefault(); gesture = zoom.scale; });
+  pan.addEventListener("gesturechange", (e) => { e.preventDefault(); if (!fingers) setScale(gesture * e.scale, e.clientX, e.clientY); });
+}
+
+$("zoom").addEventListener("close", () => { zoom?.resized?.disconnect(); $("zoom").replaceChildren(); zoom = null; });
+
+// Drag a card right for yay, left for nay (yes/no cards). Multi-image strips and videos keep their own gestures.
+function swipe(node, card) {
+  if (card.options) return;
+  let start = null;
+  const stamps = { yay: node.querySelector(".stamp.yay"), nay: node.querySelector(".stamp.nay") };
+  node.addEventListener("pointerdown", (e) => {
+    draggedAt = 0; // only the drag that just ended swallows its click
+    if (e.pointerType === "mouse") return; // a mouse has the arrow keys and buttons
+    if (e.target.closest("video, a, button") || (e.target.closest(".media") && node.querySelectorAll(".media > *").length > 1)) return;
+    start = { x: e.clientX, y: e.clientY, id: e.pointerId, moved: false };
+  });
+  node.addEventListener("pointermove", (e) => {
+    if (!start || e.pointerId !== start.id) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    if (!start.moved) {
+      if (Math.abs(dx) < 10 || Math.abs(dy) > Math.abs(dx)) {
+        if (Math.abs(dy) > 10) start = null; // a scroll
+        return;
+      }
+      start.moved = true;
+      node.setPointerCapture(e.pointerId);
+      node.classList.add("dragging");
+    }
+    node.style.transform = `translateX(${dx}px) rotate(${dx / 30}deg)`;
+    stamps.yay.style.opacity = Math.max(0, Math.min(1, dx / 90));
+    stamps.nay.style.opacity = Math.max(0, Math.min(1, -dx / 90));
+  });
+  const end = (e) => {
+    if (!start || e.pointerId !== start.id) return;
+    const dx = e.clientX - start.x;
+    const moved = start.moved;
+    start = null;
+    node.classList.remove("dragging");
+    node.style.transform = "";
+    stamps.yay.style.opacity = stamps.nay.style.opacity = 0;
+    if (moved) draggedAt = Date.now();
+    if (moved && Math.abs(dx) > 90) answer({ verdict: dx > 0 ? "yay" : "nay" });
+  };
+  node.addEventListener("pointerup", end);
+  node.addEventListener("pointercancel", end);
+}
+
+document.addEventListener("keydown", (e) => {
+  document.documentElement.classList.remove("touch");
+  // An image is open: its own keys, and none of the card's (Esc closes the dialog by itself).
+  if (zoom) {
+    if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && zoom.step) e.preventDefault(), zoom.step(e.key === "ArrowLeft" ? -1 : 1);
+    else if (e.key === "+" || e.key === "=") e.preventDefault(), zoom.setScale(zoom.scale * 1.5);
+    else if (e.key === "-") e.preventDefault(), zoom.setScale(zoom.scale / 1.5);
+    else if (e.key === "0") e.preventDefault(), zoom.setScale(1);
+    return;
+  }
+  if (e.target.closest?.("input, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
+  const card = cards[0];
+  const key = e.key.toLowerCase();
+  const done = () => e.preventDefault();
+  if (key === "h") return done(), toggleView();
+  if (showingHistory()) return;
+  if (key === "z" || e.key === "Backspace") return done(), undo();
+  if (e.key === "Enter") return done(), send();
+  if (reasonFor) {
+    const reason = reasonFor.verdict.verdict === "nay" && reasonsFor(reasonFor.card).find(([, k]) => k === key);
+    if (reason) return done(), give(reasonFor, { reason: reason[0] });
+    if (key === "n") return done(), (noting = true), render();
+  }
+  if (!card) return;
+  if (key === "d") return done(), toggleDetails();
+  if (key === "o" && card.url) return done(), window.open(card.url, "_blank", "noopener");
+  if (key === "s" || e.key === "ArrowDown") return done(), answer({ verdict: "maybe" });
+  if (key === "e" || e.key === "?") return done(), answer({ verdict: "unclear" });
+  if (key === "r") return done(), openReply();
+  if (card.options) {
+    const option = card.options[Number(e.key) - 1];
+    if (/^[1-9]$/.test(e.key) && option) return done(), answer({ verdict: "choice", choice: option.id });
+    return;
+  }
+  if (e.key === "ArrowRight") return done(), answer({ verdict: "yay" });
+  if (e.key === "ArrowLeft") return done(), answer({ verdict: "nay" });
+});
+// Back on the page after a while: there may be new cards.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (!cards.length) load();
+  refreshDeliveries();
+});
+load();
+if (showingHistory()) loadHistory();
+refreshDeliveries();
+</script>
+</body>
+</html>

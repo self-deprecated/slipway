@@ -1,0 +1,1350 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Copy</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f3f2ee; --card: #fff; --raised: #f7f6f2; --text: #17171b; --muted: #6c6c75; --faint: #9a9aa3; --line: #00000014;
+    --yay: #188a4a; --nay: #cf3f3f; --accent: #3459d6;
+    /* Two hands, two inks: amber is the owner's pen, green and red are the agent's changes. */
+    --ink: #a4660a; --ink-bg: #f8d66a70; --chip-bg: #fdf0c4; --add-bg: #188a4a24; --own-bg: #f8d66a45;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #111114; --card: #1c1c21; --raised: #24242a; --text: #f2f2f5; --muted: #a2a2ad; --faint: #6e6e78; --line: #ffffff17;
+    --yay: #3cc47a; --nay: #ff6b6b; --accent: #7b9cff;
+    --ink: #edbd4f; --ink-bg: #edbd4f45; --chip-bg: #43350f; --add-bg: #3cc47a2e; --own-bg: #edbd4f2e;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { background: var(--bg); }
+  body { margin: 0; color: var(--text); background: var(--bg); min-height: 100dvh; overflow-x: hidden; padding: env(safe-area-inset-top) 0 0; -webkit-text-size-adjust: 100%; }
+  button { font: inherit; color: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--card); border-radius: 12px; min-height: 40px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px; -webkit-tap-highlight-color: transparent; }
+  button:hover { border-color: var(--faint); }
+  button:disabled { opacity: .4; cursor: default; }
+  button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 650; }
+  :root[data-theme="dark"] button.primary { color: #0c1230; }
+  button.go { background: var(--yay); border-color: var(--yay); color: #fff; font-weight: 650; }
+  :root[data-theme="dark"] button.go { color: #06210f; }
+  button.quiet { border-color: transparent; background: none; color: var(--muted); }
+  input, textarea { font: inherit; font-size: 16px; color: inherit; }
+  kbd { font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 1px 5px; background: var(--raised); min-width: 18px; text-align: center; display: inline-block; }
+  button kbd { margin-left: 2px; }
+  button.primary kbd, button.go kbd { background: #ffffff2e; border-color: #ffffff40; color: inherit; }
+  .touch kbd, .touch .keys { display: none !important; }
+
+  /* Slipway chrome */
+  #top { max-width: 1240px; margin: 0 auto; padding: 12px 16px 10px; display: flex; align-items: center; gap: 14px; }
+  #top h1 { font-size: 15px; margin: 0; }
+  #top nav { display: flex; gap: 2px; flex: 1; min-width: 0; }
+  #top nav a { font-size: 14px; color: var(--muted); text-decoration: none; padding: 7px 10px; border-radius: 9px; white-space: nowrap; }
+  #top nav a.on { color: var(--text); background: var(--card); border: 1px solid var(--line); font-weight: 620; }
+  #helpbtn { min-height: 34px; padding: 0 10px; font-size: 13px; color: var(--muted); }
+
+  .layout { display: grid; grid-template-columns: 230px minmax(0, 1fr) 300px; gap: 28px; max-width: 1240px; margin: 0 auto; padding: 6px 16px 130px; align-items: start; }
+  #stage { width: 100%; max-width: 600px; margin: 0 auto; min-width: 0; }
+  #items, #margin { position: sticky; top: 12px; min-width: 0; }
+  .label { font-size: 12px; color: var(--faint); letter-spacing: .02em; margin: 6px 2px 8px; display: flex; align-items: center; gap: 8px; }
+  .label span { flex: 1; }
+  #empty { max-width: 520px; margin: 60px auto; padding: 0 16px; color: var(--muted); line-height: 1.55; }
+  #empty code { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1px 5px; font-size: 13px; }
+
+  /* Copy items */
+  .item { width: 100%; text-align: left; display: block; padding: 10px 12px; margin-bottom: 8px; min-height: 0; background: none; border-color: transparent; border-radius: 12px; }
+  .item:hover { background: var(--raised); border-color: transparent; }
+  .item.on { background: var(--card); border-color: var(--line); box-shadow: 0 1px 2px #0000000a; }
+  .item .k { font-size: 11px; color: var(--faint); display: flex; gap: 6px; align-items: center; }
+  .item .k kbd { margin-left: auto; font-size: 10px; padding: 0 4px; }
+  .item .t { font-weight: 620; font-size: 14px; margin: 3px 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item .s { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dotu { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+  .item .s.ok { color: var(--yay); }
+
+  /* Revisions */
+  #revbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 6px; }
+  .rev { min-height: 34px; padding: 0 10px; border-radius: 99px; font-size: 13px; color: var(--muted); white-space: nowrap; flex: none; }
+  .rev b { color: var(--text); font-weight: 650; }
+  .rev[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--bg); }
+  .rev[aria-pressed="true"] b { color: var(--bg); }
+  .revline { width: 10px; height: 1px; background: var(--faint); flex: none; opacity: .6; }
+  #revbar .sp { flex: 1; min-width: 4px; }
+  #revbar .tool { min-height: 34px; font-size: 13px; padding: 0 10px; border-radius: 99px; color: var(--muted); flex: none; }
+  #revbar .tool[aria-pressed="true"] { color: var(--yay); border-color: color-mix(in srgb, var(--yay) 50%, transparent); }
+  #revnote { font-size: 13px; color: var(--muted); line-height: 1.4; margin: 0 2px 10px; min-height: 18px; }
+  #revnote b { color: var(--text); font-weight: 600; }
+  #banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; margin-bottom: 10px; border: 1px dashed var(--faint); border-radius: 12px; font-size: 14px; }
+  #banner span { flex: 1 1 180px; }
+  #banner button { min-height: 34px; font-size: 13px; }
+
+  /* Platform templates: the post looks like where it will be read. */
+  .tpl { --p-bg: #fff; --p-text: #000000e6; --p-muted: #00000099; --p-line: #0000001f; --p-link: #0a66c2;
+    background: var(--p-bg); color: var(--p-text); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 1px 2px #0000000a, 0 8px 24px #00000010; overflow: hidden; }
+  :root[data-theme="dark"] .tpl { --p-bg: #1b1f23; --p-text: #ffffffe6; --p-muted: #ffffff99; --p-line: #ffffff24; --p-link: #71b7fb; }
+  .tpl.x { --p-bg: #fff; --p-text: #0f1419; --p-muted: #536471; --p-line: #eff3f4; --p-link: #1d9bf0; }
+  :root[data-theme="dark"] .tpl.x { --p-bg: #000; --p-text: #e7e9ea; --p-muted: #71767b; --p-line: #2f3336; }
+  .tpl.plain { --p-bg: var(--card); --p-text: var(--text); --p-muted: var(--muted); --p-line: var(--line); --p-link: var(--accent); }
+  .phead { display: flex; gap: 10px; align-items: center; padding: 14px 16px 4px; }
+  .ava { width: 44px; height: 44px; border-radius: 50%; flex: none; background: linear-gradient(135deg, #3459d6, #188a4a); color: #fff; font-weight: 700; font-size: 15px; display: grid; place-items: center; }
+  .who { flex: 1; min-width: 0; line-height: 1.3; }
+  .who b { font-size: 14px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .who small { font-size: 12px; color: var(--p-muted); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .phead button { min-height: 32px; font-size: 12px; border-radius: 99px; background: none; color: var(--p-muted); border-color: var(--p-line); flex: none; }
+  .phead button[aria-pressed="true"] { background: var(--p-text); color: var(--p-bg); border-color: var(--p-text); }
+  .tpl.plain .phead { padding-bottom: 0; } .tpl.plain .ava { display: none; }
+  #slot { position: relative; padding: 8px 16px 14px; }
+  .surface { font-size: 16px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; min-height: 3em; overflow: hidden; caret-color: var(--ink); }
+  @media (min-width: 721px) { .surface { font-size: 15px; } }
+  .surface.locked { cursor: default; }
+  .surface.editing { box-shadow: 0 0 0 2px color-mix(in srgb, var(--ink) 40%, transparent); border-radius: 6px; }
+  .tpl.plain .surface { font-size: 17px; line-height: 1.6; }
+  ::highlight(lk) { color: var(--p-link); }
+  ::highlight(own) { background-color: var(--own-bg); text-decoration: underline; text-decoration-color: var(--ink); }
+  ::highlight(over) { background-color: color-mix(in srgb, var(--nay) 30%, transparent); }
+  #fold { position: absolute; left: 16px; right: 16px; height: 0; border-top: 1.5px dashed var(--accent); pointer-events: none; opacity: .85; }
+  #fold i { position: absolute; right: 0; top: -1px; transform: translateY(-50%); font: 600 11px/1 system-ui, sans-serif; font-style: normal; color: #fff; background: var(--accent); border-radius: 99px; padding: 4px 8px; white-space: nowrap; }
+  :root[data-theme="dark"] #fold i { color: #0c1230; }
+  #feed .more { color: var(--p-muted); cursor: pointer; }
+  #media { margin: 0; display: grid; gap: 2px; background: #0c0c10; }
+  #media.n2, #media.n3, #media.n4 { grid-template-columns: 1fr 1fr; }
+  #media img, #media video { width: 100%; display: block; max-height: 520px; object-fit: cover; }
+  #media.n1 img { object-fit: contain; }
+  .pfoot { display: flex; gap: 10px; align-items: center; padding: 10px 16px; border-top: 1px solid var(--p-line); font-size: 12px; color: var(--p-muted); }
+  .pfoot span { flex: 1; min-width: 0; }
+  .pfoot b { color: var(--p-text); font-weight: 650; }
+  .pfoot b.bad { color: var(--nay); }
+  .ring { width: 26px; height: 26px; flex: none; transform: rotate(-90deg); }
+  .ring circle { fill: none; stroke-width: 3; }
+
+  /* The owner's pen */
+  mark { background: var(--ink-bg); color: inherit; border-bottom: 2px solid var(--ink); border-radius: 2px; cursor: pointer; padding: 1px 0; }
+  mark.sent { border-bottom-style: dashed; background: color-mix(in srgb, var(--ink-bg) 55%, transparent); }
+  mark.flash, .chip.flash { animation: flash .9s ease 2; }
+  @keyframes flash { 50% { background: var(--ink); color: var(--bg); } }
+  .chip { font: 620 13px/1.35 system-ui, sans-serif; color: var(--ink); background: var(--chip-bg); border: 1px dashed var(--ink); border-radius: 7px; padding: 2px 8px 2px 6px; margin-right: 5px; cursor: pointer; -webkit-box-decoration-break: clone; box-decoration-break: clone; user-select: none; -webkit-user-select: none; white-space: normal; }
+  .chip::before { content: "→ "; opacity: .7; }
+  .chip.sent { border-style: solid; opacity: .75; }
+  .chip.composing { display: inline-flex; max-width: 100%; user-select: auto; -webkit-user-select: auto; }
+  .chip input { border: 0; outline: 0; background: none; font: inherit; font-size: 16px; color: var(--ink); min-width: 0; max-width: 100%; padding: 0; }
+  .chip input::placeholder { color: var(--ink); opacity: .5; }
+  .kf { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+
+  /* The agent's changes */
+  .chg { background: color-mix(in srgb, var(--add-bg) 55%, transparent); border-bottom: 1.5px dotted var(--yay); cursor: pointer; border-radius: 2px; }
+  .cut { display: inline-block; width: 15px; height: 15px; vertical-align: middle; margin: -3px 2px 0; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--nay) 70%, transparent); position: relative; cursor: pointer; user-select: none; -webkit-user-select: none; }
+  .cut::before { content: ""; position: absolute; left: 3px; right: 3px; top: 50%; height: 1.5px; margin-top: -.75px; background: var(--nay); }
+  .cut::after { content: ""; position: absolute; inset: -10px; }
+  .nochg .chg { background: none; border: 0; cursor: inherit; } .nochg .cut { display: none; }
+  .fresh .chg { animation: settle 2.4s ease both; }
+  @keyframes settle { from { background: var(--add-bg); } }
+
+  /* The diff, playing */
+  .del, .ins, .chiplabel { display: inline-block; white-space: pre; vertical-align: bottom; overflow: hidden; }
+  .del { background: linear-gradient(var(--nay), var(--nay)) no-repeat 0 56% / 0 1.5px; transition: background-size .4s ease, color .4s ease, opacity .7s ease, max-width .6s cubic-bezier(.5, 0, .2, 1); }
+  .del.struck { background-size: 100% 1.5px; color: var(--nay); }
+  .del.gone { opacity: 0; }
+  .ins { opacity: 0; background: var(--add-bg); transition: opacity .9s ease, max-width .6s cubic-bezier(.5, 0, .2, 1); }
+  .ins.in { opacity: 1; }
+  .del.nl, .ins.nl { display: inline; background: none; }
+  .morph { background: var(--chip-bg); border-radius: 7px; outline: 1px dashed var(--ink); padding: 2px 0; -webkit-box-decoration-break: clone; box-decoration-break: clone; transition: background-color 1.2s ease, outline-color 1.2s ease; }
+  .morph.done { background: var(--add-bg); outline-color: transparent; }
+  .morph .ins { background: none; transition: opacity .45s ease, max-width .35s ease; }
+  .chiplabel { font: 620 13px/1.35 system-ui, sans-serif; color: var(--ink); padding: 0 6px; max-width: 100%; transition: max-width .7s cubic-bezier(.5, 0, .2, 1), opacity .5s ease, padding .7s ease; }
+  .chiplabel::before { content: "→ "; opacity: .7; }
+  .chiplabel.gone { opacity: 0; padding: 0; }
+  .static .del { display: inline; white-space: inherit; background-size: 100% 1.5px; color: var(--nay); }
+  .static .ins { display: inline; white-space: inherit; opacity: 1; }
+
+  /* Markup tools under the post */
+  #tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 0; }
+  #tools button { min-height: 38px; font-size: 14px; border-radius: 99px; }
+  #tools .hint { font-size: 12px; color: var(--faint); flex: 1 1 140px; line-height: 1.6; }
+  #tools .hint .typing, #stage:has(.surface.editing) #tools .hint .idle { display: none; }
+  #stage:has(.surface.editing) #tools .hint .typing { display: inline; }
+  .sw { width: 11px; height: 11px; border-radius: 3px; background: var(--ink-bg); border-bottom: 2px solid var(--ink); flex: none; }
+  .sw.c { background: var(--chip-bg); border: 1px dashed var(--ink); }
+
+  /* Margin: every draft, in reading order */
+  #whole { display: flex; gap: 6px; }
+  #whole input { flex: 1; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; }
+  #whole input:focus { outline: 0; border-color: var(--ink); }
+  .quick { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+  .quick button { min-height: 30px; border-radius: 99px; font-size: 13px; padding: 0 10px; color: var(--muted); }
+  .note { background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--ink); border-radius: 10px; padding: 9px 8px 9px 11px; margin-bottom: 8px; font-size: 14px; line-height: 1.4; display: flex; gap: 6px; align-items: flex-start; cursor: default; }
+  .note.span, .note.chipn { cursor: pointer; }
+  .note .b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .note .k { font-size: 11px; color: var(--faint); display: block; margin-bottom: 2px; }
+  .note .q { color: var(--muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-bottom: 3px; }
+  .note s { color: var(--nay); } .note ins { text-decoration: none; background: var(--own-bg); border-bottom: 1px solid var(--ink); }
+  .note button { min-height: 28px; min-width: 28px; padding: 0 6px; font-size: 12px; border-radius: 8px; color: var(--muted); justify-content: center; flex: none; }
+  .note.sent { opacity: .6; border-left-style: dashed; }
+  .empty { font-size: 13px; color: var(--faint); line-height: 1.5; padding: 4px 2px; }
+
+  /* Status line: where your markup is. Same place, every state. */
+  #dock { position: fixed; z-index: 4; left: 50%; transform: translateX(-50%); bottom: calc(12px + env(safe-area-inset-bottom)); width: min(600px, calc(100% - 32px)); display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; min-height: 58px; border-radius: 16px; border: 1px solid var(--line); background: var(--card); box-shadow: 0 2px 6px #00000014, 0 12px 32px #00000024; font-size: 14px; line-height: 1.3; overflow: hidden; }
+  #dock .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--faint); }
+  #dock.ok .dot { background: var(--yay); }
+  #dock.busy .dot { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+  #dock.draft .dot { background: var(--ink); }
+  #dock.bad .dot { background: var(--nay); }
+  @keyframes pulse { 50% { opacity: .3; } }
+  #dock .what { flex: 1; min-width: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #dock small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #dock button { flex: none; min-height: 42px; }
+  #dock .bar { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--ink); transition: width .25s linear; }
+
+  #bubble { position: absolute; z-index: 5; }
+  #bubble button { background: var(--text); color: var(--bg); border-color: var(--text); border-radius: 99px; min-height: 38px; font-weight: 620; font-size: 14px; box-shadow: 0 4px 14px #0000003d; }
+  #bubble kbd { background: none; color: inherit; border-color: color-mix(in srgb, var(--bg) 40%, transparent); }
+  #pop { position: absolute; z-index: 6; width: 330px; max-width: calc(100vw - 24px); background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 4px 10px #0000001f, 0 16px 44px #00000038; padding: 12px; font-size: 14px; line-height: 1.45; }
+  #pop.sheet { position: fixed; left: 8px; right: 8px; width: auto; max-width: none; top: auto !important; bottom: calc(8px + var(--kb, 0px) + env(safe-area-inset-bottom)); }
+  #pop .k { font-size: 11px; color: var(--faint); margin-bottom: 4px; letter-spacing: .02em; }
+  #pop .q { color: var(--muted); border-left: 3px solid var(--ink); padding-left: 8px; margin-bottom: 8px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  #pop .was { color: var(--nay); text-decoration: line-through; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; margin-bottom: 6px; }
+  #pop .now { background: var(--add-bg); border-radius: 4px; padding: 1px 3px; white-space: pre-wrap; }
+  #pop .why { margin: 10px 0 0; padding: 9px 11px; background: var(--raised); border-radius: 10px; }
+  #pop .re { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  #pop textarea { width: 100%; background: var(--raised); border: 1px solid var(--ink); border-radius: 10px; padding: 8px 10px; resize: none; min-height: 64px; display: block; }
+  #pop textarea:focus { outline: 0; }
+  #pop .row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+  #pop .row .sp { flex: 1; }
+  #pop .row button { min-height: 36px; font-size: 14px; }
+  #pop .quick { margin: 8px 0 0; }
+  .toast { position: fixed; left: 50%; bottom: calc(86px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 8px 14px; border-radius: 10px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; z-index: 7; text-align: center; }
+  .toast.show { opacity: 1; }
+
+  /* Keys */
+  #help { border: 0; padding: 0; background: var(--card); color: var(--text); border-radius: 16px; width: min(640px, calc(100% - 32px)); max-width: none; max-height: 90dvh; box-shadow: 0 16px 48px #0005; }
+  #help::backdrop { background: #0006; }
+  #help > div { padding: 18px 20px; }
+  #help header { display: flex; align-items: center; justify-content: space-between; margin: 0 0 4px; }
+  #help header button { min-height: 32px; font-size: 13px; color: var(--muted); }
+  #help h2 { font-size: 15px; margin: 0; }
+  #help h3 { font-size: 12px; color: var(--faint); font-weight: 600; margin: 14px 0 6px; letter-spacing: .02em; }
+  #help dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; font-size: 14px; }
+  #help dt { text-align: right; white-space: nowrap; }
+  #help dd { margin: 0; color: var(--muted); }
+  #help .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; }
+
+  @media (max-width: 1060px) {
+    .layout { grid-template-columns: 200px minmax(0, 1fr); }
+    #margin { grid-column: 2; position: static; max-width: 600px; width: 100%; margin: 0 auto; }
+  }
+  @media (max-width: 720px) {
+    .layout { display: block; padding-top: 0; }
+    #items { position: static; display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px 6px; padding: 2px 16px 6px; scrollbar-width: none; }
+    #items::-webkit-scrollbar { display: none; }
+    #items .label { display: none; }
+    .item { flex: none; width: 190px; margin: 0; border-color: var(--line); }
+    #margin { margin-top: 20px; }
+    #tools .hint { display: none; }
+    #notes .empty.idle { display: none; }
+    #top { gap: 6px; } #top nav a { padding: 7px 7px; }
+    #dock { gap: 6px; padding-left: 12px; } #dock small { white-space: normal; } #dock button { padding: 0 10px; }
+    #help .cols { grid-template-columns: 1fr; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<header id="top">
+  <h1>Slipway</h1>
+  <nav><a href="/">Deploys</a><a href="/yaynay">Yay/Nay</a><a href="/copy" class="on" aria-current="page">Copy</a></nav>
+  <button id="helpbtn" class="keys" title="Keyboard shortcuts">Keys <kbd>?</kbd></button>
+</header>
+
+<div id="empty" hidden>
+  <p><b>No copy yet.</b> An agent starts a post or a paragraph with <code>slipway copy new &lt;id&gt; --file post.md --title "…" --thread &lt;its T3 thread&gt;</code>, and it appears here.</p>
+  <p>You mark it up in place: comment on words or at a spot in the text, or fix the words yourself. Once you pause, it goes to the agent, and its next revision plays in where you're looking.</p>
+</div>
+
+<main class="layout" id="main" hidden>
+  <aside id="items"></aside>
+
+  <section id="stage">
+    <div id="revbar"></div>
+    <div id="revnote"></div>
+    <div id="banner" hidden></div>
+    <article id="tpl" class="tpl">
+      <div class="phead">
+        <div class="ava" id="ava"></div>
+        <div class="who"><b id="pname"></b><small id="psub"></small></div>
+        <button id="feedbtn" aria-pressed="false" title="Show only what the feed shows before “…see more” (f)">Feed view</button>
+      </div>
+      <div id="slot">
+        <div id="feed" class="surface" hidden></div>
+        <div id="fold" hidden><i>…see more cuts here</i></div>
+      </div>
+      <figure id="media" hidden></figure>
+      <div class="pfoot" id="pfoot"></div>
+    </article>
+    <div id="tools">
+      <button id="t-comment" title="Comment on the selected words, or at the cursor"><i class="sw"></i>Comment <kbd>c</kbd></button>
+      <span class="hint keys"><span class="idle"><kbd>e</kbd> edit · <kbd>j</kbd> <kbd>k</kbd> step through changes · <kbd>?</kbd> all keys</span><span class="typing">Editing · type <kbd>//</kbd> to leave a comment at the cursor · <kbd>Esc</kbd> to stop</span></span>
+    </div>
+  </section>
+
+  <aside id="margin">
+    <div class="label"><span id="mlabel">Markup</span></div>
+    <div id="mcompose">
+      <form id="whole"><input id="wholein" placeholder="Note on the whole post (n)" aria-label="Note on the whole post" autocomplete="off" enterkeyhint="done"></form>
+      <div class="quick" id="wquick"></div>
+    </div>
+    <div id="notes"></div>
+  </aside>
+</main>
+
+<div id="dock" hidden></div>
+<div id="bubble" hidden><button>Comment <kbd>c</kbd></button></div>
+<div id="pop" hidden></div>
+<div class="toast" id="toast"></div>
+<dialog id="help" aria-labelledby="helptitle"><div>
+  <header><h2 id="helptitle">Keys</h2><button id="helpclose">Close <kbd>Esc</kbd></button></header>
+  <div class="cols">
+    <div>
+      <h3>MOVING AROUND</h3>
+      <dl>
+        <dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>Next or previous change or comment in the post</dd>
+        <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Earlier or later revision (also <kbd>h</kbd> <kbd>l</kbd>)</dd>
+        <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Previous or next piece of copy (<kbd>1</kbd>–<kbd>9</kbd> jump)</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Close, stop editing, or skip the animation</dd>
+      </dl>
+      <h3>ON A CHANGE OR COMMENT (AFTER J/K)</h3>
+      <dl>
+        <dt><kbd>Enter</kbd></dt><dd>Edit your comment</dd>
+        <dt><kbd>x</kbd></dt><dd>Remove your comment</dd>
+        <dt><kbd>u</kbd></dt><dd>Put the agent's change back the way it was</dd>
+      </dl>
+    </div>
+    <div>
+      <h3>MARKING UP</h3>
+      <dl>
+        <dt><kbd>e</kbd></dt><dd>Edit the text (<kbd>Esc</kbd> to stop; the selection stays)</dd>
+        <dt><kbd>c</kbd></dt><dd>Comment on the selected words, or at the cursor (<kbd>⌘/Ctrl</kbd> <kbd>⌥/Alt</kbd> <kbd>M</kbd> or <kbd>//</kbd> while editing)</dd>
+        <dt><kbd>n</kbd></dt><dd>Note on the whole post</dd>
+      </dl>
+      <h3>SENDING</h3>
+      <dl>
+        <dt><kbd>s</kbd></dt><dd>Send now (<kbd>⌘/Ctrl</kbd> <kbd>Enter</kbd> anywhere, even while writing a comment)</dd>
+        <dt><kbd>p</kbd></dt><dd>Hold or resume sending on its own</dd>
+        <dt><kbd>t</kbd></dt><dd>Take back what's with the agent</dd>
+        <dt><kbd>a</kbd> <kbd>a</kbd></dt><dd>Approve (twice): hands the final text back to the agent; nothing is published. Or reopen</dd>
+      </dl>
+      <h3>VIEW</h3>
+      <dl>
+        <dt><kbd>r</kbd></dt><dd>Replay this revision's changes</dd>
+        <dt><kbd>d</kbd></dt><dd>Show or hide the agent's changes</dd>
+        <dt><kbd>f</kbd></dt><dd>Feed view (LinkedIn's “…see more”)</dd>
+      </dl>
+    </div>
+  </div>
+</div></dialog>
+
+<script>
+/*COPY-DIFF*/
+
+// ---------- Pure: segments, the fold, limits ----------
+const norm = (s) => s.replace(/\s+/g, " ").trim().toLowerCase();
+
+// Segments of one revision against the one before. Each instruction the owner typed sat at a place in
+// the old text: the change that touches that place is what it became, so the chip turns into it.
+function buildSegs(oldText, chips, newText, reasons) {
+  const raw = diff(oldText, newText);
+  let op = 0;
+  for (const s of raw) { s.os = op; op += (s.t === "eq" ? s.s : s.del).length; s.oe = op; }
+  const pending = [...chips].sort((a, b) => a.at - b.at);
+  const segs = [];
+  const lone = (c) => segs.push({ t: "chg", chip: c.text, del: "", ins: "" });
+  for (const s of raw) {
+    if (s.t === "chg") {
+      while (pending.length && pending[0].at >= s.os && pending[0].at <= s.oe) {
+        const c = pending.shift();
+        if (!s.chip && s.ins.trim()) s.chip = c.text; else lone(c);
+      }
+      segs.push(s);
+      continue;
+    }
+    let start = s.os, rest = s.s;
+    while (pending.length && pending[0].at < s.oe) {
+      const c = pending.shift(), cut = Math.max(0, c.at - start);
+      if (cut) segs.push({ t: "eq", s: rest.slice(0, cut) });
+      lone(c);
+      rest = rest.slice(cut); start += cut;
+    }
+    if (rest) segs.push({ t: "eq", s: rest });
+  }
+  pending.forEach(lone);
+  let g = 0;
+  for (const s of segs) {
+    if (s.t === "eq") continue;
+    s.g = g++;
+    const hit = (x, q) => !!x && (q === x || (x.length >= 4 && q.includes(x)) || (q.length >= 4 && x.includes(q)));
+    const r = (reasons || []).find((r) => { const q = norm(r.quote); return hit(norm(s.ins), q) || hit(norm(s.del), q); });
+    if (r) s.why = r.why;
+  }
+  return segs;
+}
+
+// Where LinkedIn's "…see more" lands: about three feed lines or 210 characters, whichever comes first.
+function foldOf(text) {
+  let line = 0, col = 0, i = 0;
+  for (; i < text.length; i++) {
+    if (i >= 210) break;
+    if (text[i] === "\n") { line++; col = 0; } else if (++col > 75) { line++; col = 1; }
+    if (line >= 3) break;
+  }
+  if (i >= text.length) return -1;
+  if (!/\s/.test(text[i])) { const sp = text.lastIndexOf(" ", i); if (sp > 0) i = sp; }
+  while (i > 0 && /\s/.test(text[i - 1])) i--;
+  return i;
+}
+// X counts every link as 23 characters.
+const xCount = (t) => t.replace(/https?:\/\/\S+/g, "x".repeat(23)).length;
+
+// ---------- DOM helpers ----------
+const $ = (s) => document.querySelector(s);
+const h = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const kbd = (k) => h("kbd", "", k);
+const uid = () => "m" + Math.random().toString(36).slice(2, 10);
+const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const clip = (s, n) => { s = s.replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+const touchDevice = matchMedia("(pointer: coarse)").matches;
+if (touchDevice) document.documentElement.classList.add("touch");
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove("show"), 2800); }
+
+// The copy is the surface's text, minus anything marked data-skip (instruction chips, cut marks).
+function textOf(node) {
+  let s = "";
+  (function walk(n) {
+    for (const c of n.childNodes) {
+      if (c.nodeType === 3) s += c.data;
+      else if (c.nodeType === 1 && !c.hasAttribute("data-skip")) { if (c.tagName === "BR") s += "\n"; else walk(c); }
+    }
+  })(node);
+  return s;
+}
+function textNodes(root) {
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: (n) => n.parentElement.closest("[data-skip]") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+  const a = []; while (w.nextNode()) a.push(w.currentNode); return a;
+}
+function locate(root, off, end) {
+  let acc = 0; const ns = textNodes(root);
+  for (const n of ns) { const L = n.data.length; if (off < acc + L || (end && off === acc + L)) return [n, off - acc]; acc += L; }
+  const last = ns[ns.length - 1];
+  return last ? [last, last.data.length] : [root, root.childNodes.length];
+}
+function rangeOf(root, s, e) { const r = document.createRange(); r.setStart(...locate(root, s, false)); r.setEnd(...locate(root, Math.max(s, e), true)); return r; }
+function offsetOf(root, node, off) { const r = document.createRange(); r.selectNodeContents(root); r.setEnd(node, off); return textOf(r.cloneContents()).length; }
+function wrapRange(root, s, e, make) {
+  let acc = 0; const hits = [];
+  for (const n of textNodes(root)) { const L = n.data.length, a = Math.max(s, acc) - acc, b = Math.min(e, acc + L) - acc; if (a < b) hits.push([n, a, b]); acc += L; }
+  return hits.map(([n, a, b]) => { if (b < n.data.length) n.splitText(b); if (a > 0) n = n.splitText(a); const w = make(); n.replaceWith(w); w.append(n); return w; });
+}
+function unwrap(el) { const p = el.parentNode; el.replaceWith(...el.childNodes); p.normalize(); }
+function replaceRange(root, s, e, text) {
+  const r = rangeOf(root, s, e); r.deleteContents(); if (text) r.insertNode(document.createTextNode(text));
+  root.querySelectorAll("mark:empty, .chg:empty").forEach((m) => m.remove()); root.normalize();
+}
+
+// ---------- Rendering a revision ----------
+const pieces = (s) => s.match(/\n|[^\S\n]+|\S+[^\S\n]*/g) || [];
+function settled(root, segs, n, text) {
+  root.textContent = "";
+  if (!segs) { root.append(text); return; }
+  for (const s of segs) {
+    if (s.t === "eq") { root.append(s.s); continue; }
+    if (s.ins.trim()) { const c = h("span", "chg", s.ins); c.dataset.g = n + ":" + s.g; root.append(c); }
+    else {
+      if (s.del.trim()) { const c = h("span", "cut"); c.dataset.g = n + ":" + s.g; c.dataset.skip = ""; c.contentEditable = "false"; c.title = "Cut here"; root.append(c); }
+      if (s.ins) root.append(s.ins);
+    }
+  }
+  root.normalize();
+}
+function animated(root, segs, n) {
+  root.textContent = "";
+  const piece = (cls, s, g) => { const e = h("span", cls + (s === "\n" ? " nl" : ""), s); e.dataset.g = g; return e; };
+  for (const s of segs) {
+    if (s.t === "eq") { root.append(s.s); continue; }
+    const g = n + ":" + s.g;
+    root.append(...pieces(s.del).map((p) => piece("del", p, g)));
+    if (s.chip) {
+      const m = h("span", "morph"); m.dataset.g = g;
+      m.append(h("span", "chiplabel", s.chip), ...pieces(s.ins).map((p) => piece("ins", p, g)));
+      root.append(m);
+    } else root.append(...pieces(s.ins).map((p) => piece("ins", p, g)));
+  }
+}
+// Plays a revision: strike-throughs sweep across what goes, then each change gives way to what
+// replaces it, top to bottom, and each instruction turns into what it became. Returns a skip function.
+function play(root, segs, n, done) {
+  animated(root, segs, n);
+  const timers = [];
+  let finished = false;
+  const finish = () => { if (finished) return; finished = true; timers.forEach(clearTimeout); root.classList.remove("static"); done(); };
+  const at = (ms, f) => timers.push(setTimeout(f, ms));
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { root.classList.add("static"); at(2500, finish); return finish; }
+  const sized = [...root.querySelectorAll(".del:not(.nl), .ins:not(.nl), .chiplabel")];
+  sized.forEach((e) => (e._w = e.getBoundingClientRect().width + 1));
+  sized.forEach((e) => (e.style.maxWidth = e.classList.contains("ins") ? "0px" : e._w + "px"));
+  root.querySelectorAll(".ins.nl").forEach((e) => (e.hidden = true));
+  root.offsetWidth;
+  const dels = [...root.querySelectorAll(".del:not(.nl)")];
+  dels.forEach((e, i) => at(700 + i * Math.min(70, 1100 / dels.length), () => e.classList.add("struck")));
+  const ids = [...new Set([...root.querySelectorAll("[data-g]")].map((e) => e.dataset.g))];
+  const step = Math.min(480, 2000 / Math.max(1, ids.length));
+  const collapse = (del) => del.forEach((e) => (e.classList.contains("nl") ? (e.hidden = true) : (e.style.maxWidth = "0px")));
+  const show = (e) => { e.hidden = false; if (e._w) e.style.maxWidth = e._w + "px"; };
+  let end = 1000, k = 0;
+  for (const id of ids) {
+    const q = (sel) => [...root.querySelectorAll(sel)].filter((e) => e.dataset.g === id);
+    const morph = q(".morph")[0], ins = q(".ins"), del = q(".del");
+    if (morph) {
+      const label = morph.querySelector(".chiplabel");
+      at(500, () => { label.classList.add("gone"); label.style.maxWidth = "0px"; });
+      at(1300, () => del.forEach((e) => e.classList.add("gone")));
+      at(1850, () => collapse(del));
+      ins.forEach((e, i) => at(900 + i * 90, () => { show(e); e.classList.add("in"); }));
+      const t = Math.max(1900, 900 + ins.length * 90 + 700);
+      at(t, () => morph.classList.add("done"));
+      end = Math.max(end, t + 900);
+    } else {
+      const t = 2100 + k++ * step;
+      at(t, () => del.forEach((e) => e.classList.add("gone")));
+      at(t + 550, () => { collapse(del); ins.forEach(show); });
+      at(t + 800, () => ins.forEach((e) => e.classList.add("in")));
+      end = Math.max(end, t + 1800);
+    }
+  }
+  at(end + 300, finish);
+  return finish;
+}
+
+// ---------- State ----------
+const api = async (method, route, body) => {
+  const res = await fetch(`/copy/api/${route}`, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error || `${res.status}`), { status: res.status });
+  return data;
+};
+const enc = encodeURIComponent;
+
+let list = [];          // every item, as the list shows it
+let item = null;        // the active item, in full
+let ed = null;          // the live text, with the owner's markup in it
+const viewer = h("div", "surface locked");
+let notes = new Map();  // id → { kind: comment | chip | note, text, state: draft | sent, lost?, quote? }
+let viewN = 0;          // the revision on screen
+let playing = null;     // skips the animation
+let showChanges = true, feed = false, held = false;
+let dirty = false, saveTimer = null, saving = null, lastRange = null, kfocus = null, approveArmed = 0, pollToken = 0;
+const segsCache = new Map();
+
+const latest = () => item.revisions.at(-1);
+const revOf = (n) => item.revisions.find((r) => r.n === n);
+const editable = () => !!item && !item.round && !item.approved && !playing && viewN === latest().n;
+const liveText = () => textOf(ed).replace(/\s+$/, "");
+const draftNotes = () => [...notes.values()].filter((n) => n.state === "draft");
+let ownCache = { key: "", value: [] };
+const ownEdits = () => {
+  if (item.round) return [];
+  const base = latest().text, now = liveText(), key = base + "\0" + now;
+  if (ownCache.key !== key) ownCache = { key, value: edits(base, now).filter((e) => e.del.trim() || e.ins.trim()) };
+  return ownCache.value;
+};
+const drafts = () => draftNotes().length + ownEdits().length;
+const shape = (v) => `${v.revisions.length}|${!!v.round}|${v.approved?.revision ?? ""}`;
+function segsFor(n) {
+  const rev = revOf(n), prev = revOf(n - 1);
+  if (!rev || !prev || rev.by !== "agent") return null;
+  const key = item.id + ":" + n;
+  if (!segsCache.has(key)) segsCache.set(key, buildSegs(prev.text, rev.markup?.chips || [], rev.text, rev.reasons));
+  return segsCache.get(key);
+}
+
+function makeChip(id, text, state) {
+  const chip = h("span", `chip ${state}`, text);
+  chip.dataset.chip = id; chip.dataset.skip = ""; chip.contentEditable = "false";
+  return chip;
+}
+function placeChip(chip, at) {
+  const r = document.createRange();
+  r.setStart(...locate(ed, at, false));
+  r.insertNode(chip);
+}
+const markOf = (id, state) => () => { const m = h("mark", state); m.dataset.c = id; return m; };
+
+// The editor from the server's state: the newest revision with its changes marked, the round with
+// the agent (as sent), then the owner's draft.
+function hydrate() {
+  const last = latest(), d = item.draft, r = item.round;
+  notes = new Map();
+  ed = h("div", "surface");
+  ed.spellcheck = false;
+  wire(ed);
+  if (!d || d.text === last.text) settled(ed, segsFor(last.n), last.n, last.text);
+  else ed.textContent = d.text;
+  for (const [markup, state] of [[r, "sent"], [d, "draft"]]) {
+    if (!markup) continue;
+    for (const c of [...markup.chips].reverse()) { notes.set(c.id, { kind: "chip", text: c.text, state }); placeChip(makeChip(c.id, c.text, state), c.at); }
+    for (const c of markup.comments) {
+      notes.set(c.id, { kind: "comment", text: c.text, state, lost: c.lost, quote: c.quote });
+      if (!c.lost) wrapRange(ed, c.start, c.end, markOf(c.id, state));
+    }
+    for (const n of markup.notes) notes.set(n.id, { kind: "note", text: n.text, state });
+  }
+  held = !!d?.held;
+  dirty = false;
+  syncLock();
+}
+function syncLock() {
+  const on = editable();
+  if (on) { ed.contentEditable = "plaintext-only"; if (ed.contentEditable !== "plaintext-only") ed.contentEditable = "true"; }
+  else ed.contentEditable = "false";
+  ed.classList.toggle("locked", !on);
+}
+
+// What the server keeps of the draft.
+function collect() {
+  const text = liveText();
+  const chips = [...ed.querySelectorAll(".chip.draft[data-chip]")].map((c) => ({ id: c.dataset.chip, at: Math.min(offsetOf(ed, c, 0), text.length), text: notes.get(c.dataset.chip).text }));
+  const comments = [];
+  for (const [id, n] of notes) {
+    if (n.kind !== "comment" || n.state !== "draft" || !n.text.trim()) continue; // still being written
+    const ms = [...ed.querySelectorAll("mark")].filter((m) => m.dataset.c === id);
+    const start = ms.length ? offsetOf(ed, ms[0], 0) : 0;
+    const end = ms.length ? Math.min(offsetOf(ed, ms.at(-1), ms.at(-1).childNodes.length), text.length) : 0;
+    if (n.lost || end <= start) comments.push({ id, lost: true, quote: n.quote || ms.map((m) => m.textContent).join("") || "(gone)", text: n.text });
+    else comments.push({ id, start, end, text: n.text });
+  }
+  const notesOut = [...notes].filter(([, n]) => n.kind === "note" && n.state === "draft").map(([id, n]) => ({ id, text: n.text }));
+  return { base: latest().n, text, chips, comments, notes: notesOut, held };
+}
+
+// Every change to the markup or the text comes through here: it's saved a moment later, and the
+// pause before it's sent starts again.
+function touch() {
+  if (!item) return;
+  dirty = true;
+  if (!item.round && drafts() && !held) item.status.draft.due = new Date(Date.now() + item.idleSeconds * 1000).toISOString();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, 400);
+  renderMargin(); renderDock(); renderLimits(); renderItems();
+}
+// One save at a time, so an older draft never lands after a newer one. A save that fails (other than
+// to a newer revision) stays to be saved, so Send and Approve don't go without it.
+async function save() {
+  clearTimeout(saveTimer); saveTimer = null;
+  while (saving) await saving;
+  if (!dirty || !item) return;
+  const body = collect(), id = item.id;
+  if (!body.text.trim()) return toast("The text can't be empty; undo with ⌘/Ctrl Z");
+  dirty = false;
+  saving = api("PUT", `items/${enc(id)}/draft`, body).then(
+    (v) => { if (item?.id === id) receive(v); },
+    async (err) => {
+      toast(err.message);
+      if (err.status === 409 && item?.id === id) receive(await api("GET", `items/${enc(id)}`).catch(() => item), true);
+      else if (item?.id === id) dirty = true;
+    },
+  ).finally(() => { saving = null; });
+  await saving;
+}
+
+// The server's state of the active item. Only a new revision, a round going or coming back, or an
+// approval redraws the text; anything else (a save coming back, a delivery) leaves the editor alone.
+function receive(v, force) {
+  const before = item;
+  item = v;
+  list = list.map((o) => (o.id === v.id ? { ...o, revision: latest().n, by: latest().by, unseen: v.unseen, withAgent: !!v.round, approved: v.approved, waiting: v.outbox.map((m) => m.kind) } : o));
+  if (!force && before && before.id === v.id && shape(before) === shape(v) && ed) { renderDock(); renderItems(); return; }
+  const wasLatest = !before || before.id !== v.id || viewN === before.revisions.at(-1).n;
+  if (playing) playing();
+  const typing = pop.querySelector("textarea")?.value.trim() || document.querySelector(".chip.composing input")?.value.trim();
+  pop._close = null; // the comment being written can't land in the redrawn text, so it's kept below instead
+  closePop(); hideBubble(); clearFocus(); // they point into the text about to be redrawn
+  clearTimeout(saveTimer); saveTimer = null; dirty = false; // the server's draft is the draft now
+  hydrate();
+  if (typing) {
+    const w = $("#wholein");
+    if (!w.value.trim()) { w.value = typing; $("#wquick").hidden = true; toast("The text changed under your comment; it's in the note on the whole post"); }
+  }
+  if (wasLatest) viewN = latest().n;
+  if (item.unseen && !document.hidden) reveal(); else refresh();
+}
+
+// A revision the owner hasn't seen arrive plays in, where they're looking.
+function reveal() {
+  const last = latest(), segs = segsFor(last.n);
+  viewN = last.n;
+  const mark = () => api("POST", `items/${enc(item.id)}/seen`, { revision: last.n }).then((v) => { if (item?.id === v.id) { item.unseen = v.unseen; item.seen = v.seen; renderItems(); } }, () => {});
+  if (!segs) { item.unseen = false; mark(); return refresh(); }
+  closePop(); clearFocus();
+  playing = () => {};
+  mount(true);
+  viewer.classList.remove("nochg", "fresh");
+  const skip = play(viewer, segs, last.n, () => {
+    playing = null;
+    syncLock();
+    ed.classList.add("fresh"); setTimeout(() => ed.classList.remove("fresh"), 2600);
+    item.unseen = false; mark();
+    refresh();
+  });
+  playing = skip;
+  syncLock();
+  refresh(true);
+}
+
+// ---------- Screen ----------
+function surface() { return playing || viewN !== latest().n ? viewer : ed; }
+function mount(keepViewer) {
+  const slot = $("#slot"), el = surface();
+  if (el === viewer && !keepViewer && !playing) settled(viewer, segsFor(viewN), viewN, revOf(viewN).text);
+  for (const c of [...slot.children]) if (c.classList.contains("surface") && c.id !== "feed") c.remove();
+  slot.prepend(el);
+  el.classList.toggle("nochg", !showChanges);
+  const showFeed = feed && item.platform === "linkedin" && !playing;
+  el.hidden = showFeed; $("#feed").hidden = !showFeed;
+  if (showFeed) { const t = textOf(el), f = foldOf(t), fd = $("#feed"); fd.textContent = f < 0 ? t : t.slice(0, f) + " "; if (f >= 0) fd.append(h("span", "more", "…see more")); }
+}
+function refresh(keepSurface) {
+  $("#empty").hidden = !!list.length;
+  $("#main").hidden = $("#dock").hidden = !item;
+  if (!item) return renderItems();
+  syncLock();
+  if (!keepSurface) mount();
+  $("#tpl").className = "tpl " + item.platform;
+  const name = item.author || "You";
+  $("#ava").textContent = name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+  $("#pname").textContent = item.platform === "plain" ? item.title : name;
+  $("#psub").textContent = item.platform === "linkedin" ? `${item.title} · draft, only you can see it` : item.platform === "x" ? `${item.title} · draft` : "No platform limits";
+  $("#feedbtn").hidden = item.platform !== "linkedin"; $("#feedbtn").setAttribute("aria-pressed", feed);
+  renderMedia();
+  $("#tools").hidden = !!item.approved || viewN !== latest().n;
+  document.title = `${item.title} · Copy`;
+  renderItems(); renderRevs(); renderMargin(); renderDock(); renderLimits();
+}
+function renderMedia() {
+  const fig = $("#media");
+  if (fig._for === item.id + item.media.join()) return;
+  fig._for = item.id + item.media.join();
+  fig.textContent = ""; fig.hidden = !item.media.length; fig.className = "n" + item.media.length;
+  for (const f of item.media) {
+    const src = `/copy/api/items/${enc(item.id)}/media/${enc(f)}`;
+    if (/\.(mp4|mov)$/.test(f)) { const v = h("video"); v.src = src; v.controls = true; v.playsInline = true; v.preload = "metadata"; fig.append(v); }
+    else { const i = h("img"); i.src = src; i.alt = ""; i.loading = "lazy"; fig.append(i); }
+  }
+}
+function renderItems() {
+  const box = $("#items"); box.textContent = "";
+  const lab = h("div", "label"); lab.append(h("span", "", "Copy")); box.append(lab);
+  list.forEach((o, i) => {
+    const b = h("button", "item" + (o.id === item?.id ? " on" : ""));
+    const k = h("div", "k", { linkedin: "LinkedIn post", x: "X post", plain: "Text" }[o.platform]);
+    if (o.unseen) k.prepend(h("i", "dotu"));
+    if (i < 9) k.append(kbd(String(i + 1)));
+    const d = o.id === item?.id ? drafts() : o.drafts;
+    const s = o.approved ? "Approved" : o.unseen ? `Revision ${o.revision} arrived` : o.withAgent ? "With the agent" : d ? `${plural(d, "draft")} not sent` : `Revision ${o.revision}`;
+    b.append(k, h("div", "t", o.title), h("div", "s" + (o.approved ? " ok" : ""), s));
+    b.onclick = () => select(o.id);
+    box.append(b);
+  });
+}
+function renderRevs() {
+  const bar = $("#revbar"); bar.textContent = "";
+  item.revisions.forEach((r, i) => {
+    if (i) bar.append(h("i", "revline"));
+    const b = h("button", "rev"); b.setAttribute("aria-pressed", r.n === viewN);
+    b.append(h("b", "", "Revision " + r.n), " " + (r.by === "owner" ? "you" : "agent"));
+    b.onclick = () => showRev(r.n);
+    bar.append(b);
+  });
+  bar.append(h("span", "sp"));
+  const r = revOf(viewN);
+  if (segsFor(viewN) && !playing) {
+    const c = h("button", "tool", "Changes"); c.setAttribute("aria-pressed", showChanges); c.title = "Show or hide what the agent changed (d)";
+    c.onclick = toggleChanges;
+    const p = h("button", "tool", "Replay"); p.title = "Play this revision's changes again (r)"; p.onclick = replay;
+    bar.append(c, p);
+  }
+  const note = $("#revnote"); note.textContent = "";
+  note.append(h("b", "", r.by === "owner" ? "You" : "Agent"), ` · ${clock(r.at)}${r.summary ? ` · ${r.summary}` : ""}`);
+  const ban = $("#banner"); ban.hidden = viewN === latest().n; ban.textContent = "";
+  if (!ban.hidden) {
+    ban.append(h("span", "", `You're looking at revision ${viewN}. The live text is revision ${latest().n}.`));
+    const rs = h("button", "", "Restore this"); rs.disabled = !!item.round || !!item.approved; rs.onclick = () => restore(viewN);
+    const bk = h("button", "primary", "Back to latest"); bk.onclick = () => showRev(latest().n);
+    ban.append(rs, bk);
+  }
+}
+function showRev(n) {
+  if (!revOf(n) || n === viewN) return;
+  if (playing) playing();
+  viewN = n; closePop(); hideBubble(); clearFocus(); syncLock(); refresh();
+}
+async function restore(n) {
+  const lose = ownEdits().length || draftNotes().some((x) => x.kind === "chip");
+  if (lose && !confirm(`Bring revision ${n} back? Your unsent edits and comments at a spot go; comments on words and notes stay.`)) return;
+  await save();
+  try { receive(await api("POST", `items/${enc(item.id)}/restore`, { revision: n }), true); viewN = latest().n; refresh(); toast(`Revision ${n} is the live text again`); }
+  catch (err) { toast(err.message); }
+}
+function replay() {
+  const segs = segsFor(viewN); if (!segs || playing) return;
+  closePop(); clearFocus();
+  showChanges = true; playing = () => {}; mount(true); viewer.classList.remove("nochg");
+  const n = viewN;
+  playing = play(viewer, segs, n, () => { playing = null; syncLock(); refresh(); });
+  syncLock(); refresh(true);
+}
+function toggleChanges() { showChanges = !showChanges; refresh(); }
+function renderLimits() {
+  const el = surface(), f = $("#pfoot"), fold = $("#fold"); f.textContent = "";
+  const t = textOf(el).replace(/\s+$/, "");
+  fold.hidden = true;
+  const hl = { lk: [], own: [], over: [] };
+  if (!playing) {
+    for (const m of t.matchAll(/https?:\/\/\S+/g)) hl.lk.push([m.index, m.index + m[0].length]);
+    if (el === ed) for (const e of ownEdits()) if (e.ins.trim()) hl.own.push([e.at, e.at + e.ins.length]);
+  }
+  if (item.platform === "linkedin") {
+    const at = foldOf(t), s = h("span");
+    s.append("Opening ", h("b", "", String(at < 0 ? t.length : at)), " characters before “…see more” · ", h("b", t.length > 3000 ? "bad" : "", t.length.toLocaleString()), " of 3,000");
+    f.append(s);
+    if (at > 0 && !playing && !feed) {
+      const rs = rangeOf(el, at - 1, at).getClientRects(), r = rs[rs.length - 1], box = $("#slot").getBoundingClientRect();
+      if (r) { fold.hidden = false; fold.style.top = (r.bottom - box.top + 2) + "px"; }
+    }
+  } else if (item.platform === "x") {
+    const n = xCount(t), left = 280 - n, s = h("span"), C = 2 * Math.PI * 10;
+    s.append(h("b", left < 0 ? "bad" : "", String(n)), " of 280 · links count as 23 · ", h("b", left < 0 ? "bad" : "", left < 0 ? `${-left} over` : `${left} left`));
+    const col = left < 0 ? "var(--nay)" : left < 20 ? "#e0a100" : "var(--p-link)";
+    const ring = h("span"); ring.style.flex = "none";
+    ring.innerHTML = `<svg class="ring" viewBox="0 0 26 26"><circle cx="13" cy="13" r="10" stroke="var(--p-line)"/><circle cx="13" cy="13" r="10" stroke="${col}" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - Math.min(1, n / 280))}"/></svg>`;
+    f.append(s, ring);
+    if (left < 0 && !playing) hl.over.push([Math.max(0, t.length + left), t.length]);
+  } else { const s = h("span"); s.append(h("b", "", String(t.trim() ? t.trim().split(/\s+/).length : 0)), " words · ", h("b", "", t.length.toLocaleString()), " characters"); f.append(s); }
+  if (window.Highlight && CSS.highlights) for (const k in hl) CSS.highlights.set(k, new Highlight(...hl[k].map(([s, e]) => rangeOf(el, s, e))));
+}
+function noteCard(kind, n, opts = {}) {
+  const c = h("div", "note " + ({ comment: "span", chip: "chipn" }[kind] || kind) + (opts.sent ? " sent" : "")), b = h("div", "b");
+  const label = { note: "Whole post", comment: "Comment", chip: "Comment at a spot", edit: "Your edit · final" }[kind] + (opts.sent && !opts.past ? " · with the agent" : "") + (n.lost ? " · those words have changed" : "");
+  b.append(h("span", "k", label));
+  if (kind === "edit") {
+    if (n.del.trim()) b.append(h("s", "", clip(n.del, 70)));
+    if (n.del.trim() && n.ins.trim()) b.append(" → ");
+    if (n.ins.trim()) b.append(h("ins", "", clip(n.ins, 70)));
+  } else {
+    if (kind === "comment") b.append(h("div", "q", "“" + clip(opts.quote || n.quote || "", 90) + "”"));
+    b.append(n.text);
+  }
+  c.append(b);
+  if (opts.act) { const x = h("button", "", opts.act[0]); x.title = opts.act[1]; x.onclick = (e) => { e.stopPropagation(); opts.act[2](); }; c.append(x); }
+  if (opts.go) c.onclick = opts.go;
+  return c;
+}
+const quoteOf = (id) => [...ed.querySelectorAll("mark")].filter((m) => m.dataset.c === id).map((m) => m.textContent).join("");
+function renderMargin() {
+  const box = $("#notes"); box.textContent = "";
+  const live = viewN === latest().n;
+  $("#mcompose").hidden = !live || !!item.approved;
+  if (!live) {
+    const next = revOf(viewN + 1);
+    $("#mlabel").textContent = `Your markup on revision ${viewN}`;
+    const m = next?.markup;
+    if (m) {
+      m.notes.forEach((n) => box.append(noteCard("note", n, { sent: true, past: true })));
+      m.comments.forEach((n) => box.append(noteCard("comment", n, { sent: true, past: true })));
+      m.chips.forEach((n) => box.append(noteCard("chip", n, { sent: true, past: true })));
+    } else box.append(h("div", "empty", next?.by === "owner" ? (next.restored ? `You went back to revision ${next.restored} here.` : "You edited this revision yourself.") : "No markup on this revision."));
+    return;
+  }
+  const d = drafts();
+  $("#mlabel").textContent = item.approved ? "Markup" : item.round ? "Markup · for the next round" : d ? `Markup · ${plural(d, "draft")}` : "Markup";
+  const order = (id) => { const e = ed.querySelector(`[data-c="${id}"], [data-chip="${id}"]`); return e ? offsetOf(ed, e, 0) : 1e9; };
+  const all = [...notes].sort(([a, x], [b, y]) => (x.kind === "note" ? -1 : order(a)) - (y.kind === "note" ? -1 : order(b)));
+  for (const [id, n] of all) {
+    const sent = n.state === "sent";
+    box.append(noteCard(n.kind, n, {
+      sent, quote: n.kind === "comment" && !n.lost ? quoteOf(id) : "",
+      act: sent ? null : ["✕", "Remove", () => removeMark(id)],
+      go: n.kind === "note" ? null : () => { const els = groupEls(id); if (els.length) { els[0].scrollIntoView({ block: "center", behavior: "smooth" }); els.forEach((m) => { m.classList.remove("flash"); m.offsetWidth; m.classList.add("flash"); }); } },
+    }));
+  }
+  if (!item.round) ownEdits().forEach((e) => box.append(noteCard("edit", e, { act: ["Undo", "Put the words back as they were", () => { replaceRange(ed, e.at, e.at + e.ins.length, e.del); touch(); }] })));
+  if (!box.children.length) box.append(h("div", "empty" + (item.approved ? "" : " idle"), item.approved ? "Approved. Nothing waiting." : "Your comments and edits will appear here."));
+}
+const groupEls = (id) => [...ed.querySelectorAll("mark, .chip[data-chip]")].filter((m) => (m.dataset.c || m.dataset.chip) === id);
+function removeMark(id) {
+  notes.delete(id);
+  ed.querySelectorAll("mark").forEach((m) => { if (m.dataset.c === id) unwrap(m); });
+  ed.querySelectorAll(".chip").forEach((c) => { if (c.dataset.chip === id) c.remove(); });
+  closePop(); clearFocus(); touch();
+}
+function agentLine(a, kind) {
+  if (!a) return "";
+  const what = kind === "approved" ? "The approval" : "Your markup";
+  if (a.state === "sending") return `${what} is on its way to the agent's thread`;
+  if (a.state === "failed") return `Couldn't reach the agent: ${a.error}${a.due ? ` · trying again at ${clock(a.due)}` : ""}`;
+  if (a.state === "saved") return `No thread: the agent collects it with slipway copy wait ${item.id}`;
+  return `The agent has it · ${clock(a.at)}`;
+}
+function renderDock() {
+  const n = latest().n, dock = $("#dock"), a = item.status.agent, d = drafts();
+  let cls = "", what, small = "", btns = [], bar = 0;
+  if (playing) { cls = "busy"; what = `Revision ${viewN} ${viewN === n ? "arrived" : "replaying"}`; small = "Struck words go, green words are new"; btns = [["Skip", "skip", "", "Esc"]]; }
+  else if (item.approved) { cls = a?.state === "failed" ? "bad" : "ok"; what = `Approved · revision ${item.approved.revision}`; small = a?.kind === "approved" ? agentLine(a, "approved") : "The agent takes it from here"; btns = [["Reopen", "reopen", "", "a"]]; }
+  else if (viewN !== n) { what = `Revision ${viewN} of ${n}`; small = d ? `${plural(d, "draft")} waiting on the live text` : "An earlier version, read only"; btns = [["Latest", "latest", "", "→"]]; }
+  else if (item.round) {
+    const st = a?.kind === "round" ? a.state : "delivered";
+    cls = st === "failed" ? "bad" : "busy";
+    what = st === "delivered" ? "Agent is revising" : st === "saved" ? "Waiting for the agent to collect it" : st === "failed" ? "Not delivered yet" : "Sending to the agent…";
+    small = st === "delivered" ? (d ? `${plural(d, "comment")} for the next round · the text is locked` : `Sent ${clock(item.round.sent)} · the text is locked; comments still work, for the next round`) : agentLine(a, "round");
+    btns = [["Take back", "takeback", "quiet", "t"]];
+  } else if (d) {
+    cls = "draft";
+    const due = item.status.draft.due && !held ? Date.parse(item.status.draft.due) : 0;
+    const left = due ? Math.max(0, Math.ceil((due - Date.now()) / 1000)) : 0;
+    what = held ? "Sending paused" : due ? `Sends in ${left}s` : `${plural(d, "draft")} · not sent`;
+    const c = (k) => draftNotes().filter((x) => x.kind === k).length;
+    small = [[c("note"), "note"], [c("comment") + c("chip"), "comment"], [ownEdits().length, "edit"]].filter((x) => x[0]).map((x) => plural(...x)).join(" · ");
+    btns = [[held ? "Resume" : "Hold", "hold", "quiet", "p"], ["Send now", "send", "primary", "s"]];
+    if (due) bar = (due - Date.now()) / (item.idleSeconds * 1000);
+  } else {
+    cls = n > 1 ? "ok" : "";
+    what = latest().by === "agent" ? `Revision ${n} is in` : `Revision ${n} · yours`;
+    small = a?.state === "failed" ? agentLine(a) : (n > 1 && segsFor(n) ? "Click a change or press j to see why." : "Select words to comment.") + " Approve sends the final text to the agent.";
+    btns = [["Approve", "approve", "go", "a a"]];
+  }
+  const key = JSON.stringify([cls, btns]);
+  if (dock._key !== key) { // rebuilt only when the actions change, so a focused button stays focused
+    const had = dock.contains(document.activeElement) ? document.activeElement.dataset.act : null;
+    dock._key = key; dock.className = cls; dock.textContent = "";
+    const w = h("div", "what"); w.append(h("span"), h("small"));
+    dock.append(h("i", "dot"), w);
+    for (const [label, act, style, key] of btns) {
+      const e = h("button", style, label); e.dataset.act = act; if (key) e.append(...key.split(" ").map(kbd));
+      if (act === "approve") e.title = "Hands the final text back to the agent. Nothing is published.";
+      dock.append(e);
+    }
+    dock.append(h("i", "bar"));
+    if (had) dock.querySelector(`[data-act="${had}"]`)?.focus();
+  }
+  const [t, sm] = dock.querySelector(".what").children;
+  if (t.textContent !== what) t.textContent = what;
+  if (sm.textContent !== small) sm.textContent = small;
+  sm.hidden = !small;
+  dock.querySelector(".bar").style.width = Math.max(0, Math.min(1, bar)) * 100 + "%";
+}
+$("#dock").onclick = (e) => act(e.target.closest("button")?.dataset.act);
+async function act(what) {
+  if (!item) return;
+  try {
+    if (what === "send") return sendNow();
+    if (what === "hold") { held = !held; if (!held) item.status.draft.due = new Date(Date.now() + item.idleSeconds * 1000).toISOString(); touch(); toast(held ? "Held: it won't send on its own" : "It sends once you pause"); return; }
+    if (what === "skip") return playing && playing();
+    if (what === "latest") return showRev(latest().n);
+    if (what === "takeback") { await save(); receive(await api("DELETE", `items/${enc(item.id)}/round`), true); return toast("Taken back. Your markup is a draft again, held"); }
+    if (what === "approve") { await save(); receive(await api("POST", `items/${enc(item.id)}/approve`), true); return toast("Approved. The agent takes it from here"); }
+    if (what === "reopen") { receive(await api("DELETE", `items/${enc(item.id)}/approve`), true); return toast("Reopened"); }
+  } catch (err) { toast(err.message); }
+}
+async function sendNow() {
+  if (item.round) return toast("The agent is revising; this goes with the next round");
+  if (!drafts()) return toast("Nothing to send");
+  await save();
+  if (dirty) return;
+  try { receive(await api("POST", `items/${enc(item.id)}/send`), true); } catch (err) { toast(err.message); }
+}
+setInterval(() => {
+  if (!item) return;
+  // Still writing a comment or a whole-post note: the pause starts again.
+  if (!item.round && (!$("#pop").hidden || document.querySelector(".chip.composing") || $("#wholein").value.trim()) && item.status.draft.due && Date.parse(item.status.draft.due) - Date.now() < Math.min(8000, item.idleSeconds * 500)) touch(); // past half the pause, so the save it sets off has time to go
+  if (item.status.draft.due || item.round) renderDock();
+}, 250);
+
+// ---------- Choosing and following an item ----------
+async function loadList() {
+  try { list = await api("GET", "items"); } catch (err) { return toast(err.message); }
+  const want = new URLSearchParams(location.search).get("item");
+  if (!item && list.length) await select(list.find((o) => o.id === want)?.id ?? list[0].id);
+  else refresh(true);
+}
+async function select(id) {
+  if (item?.id === id) return;
+  await save();
+  if (playing) playing();
+  closePop(); hideBubble(); clearFocus();
+  feed = false;
+  try { item = null; receive(await api("GET", `items/${enc(id)}`)); } catch (err) { return toast(err.message); }
+  history.replaceState(null, "", `?item=${enc(id)}`);
+  window.scrollTo({ top: 0 });
+  follow();
+}
+// The page hears of every change to the active item as it happens (a long poll), and of the rest every few seconds.
+async function follow() {
+  const token = ++pollToken;
+  while (token === pollToken && item) {
+    try {
+      const v = await api("GET", `items/${enc(item.id)}?wait=25&since=${enc(item.updated)}`);
+      if (token !== pollToken || v.id !== item?.id) return;
+      if (v.updated !== item.updated) receive(v);
+      else { item.status = v.status; renderDock(); }
+    } catch (err) {
+      if (err.status === 404 && token === pollToken) { if (playing) playing(); closePop(); hideBubble(); clearFocus(); item = null; ed = null; toast("That copy was removed"); return loadList(); }
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+  }
+}
+setInterval(() => {
+  if (document.hidden) return;
+  api("GET", "items").then((l) => { list = l; if (!item && l.length) select(l[0].id); else refresh(true); }, () => {});
+}, 8000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && item?.unseen && !playing) reveal(); });
+
+// ---------- Marking up ----------
+function wire(el) {
+  el.addEventListener("input", (e) => {
+    if (e.target.tagName === "INPUT") return;
+    const sel = getSelection(), n = sel.anchorNode; // "//" starts a comment, right where the caret is
+    if (sel.isCollapsed && n && n.nodeType === 3 && /(^|[^:\/])\/\/$/.test(n.data.slice(0, sel.anchorOffset))) {
+      n.deleteData(sel.anchorOffset - 2, 2);
+      const r = document.createRange(); r.setStart(n, sel.anchorOffset); lastRange = r;
+      startChip();
+    }
+    dirty = true; // at once: Send or Approve within the debounce still saves it
+    clearTimeout(el._deb); el._deb = setTimeout(touch, 120);
+  });
+  const typeIn = (s) => {
+    const sel = getSelection(); if (!sel.rangeCount) return;
+    const r = sel.getRangeAt(0); r.deleteContents();
+    const tail = s === "\n" && offsetOf(el, r.endContainer, r.endOffset) >= textOf(el).length ? "\n" : "";
+    const n = document.createTextNode(s + tail); r.insertNode(n); r.setStart(n, s.length); r.collapse(true);
+    sel.removeAllRanges(); sel.addRange(r); el.normalize(); touch();
+  };
+  el.addEventListener("keydown", (e) => {
+    if (e.target !== el) return;
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); el.blur(); return; }
+    if (e.key === "Enter" && !e.isComposing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); typeIn("\n"); } // ⌘/Ctrl+Enter: the document's, which sends
+    if ((e.metaKey || e.ctrlKey) && e.altKey && e.code === "KeyM") { e.preventDefault(); comment(); }
+  });
+  el.addEventListener("focus", () => el.classList.add("editing"));
+  el.addEventListener("blur", () => el.classList.remove("editing"));
+  el.addEventListener("paste", (e) => { if (e.target !== el) return; e.preventDefault(); typeIn((e.clipboardData.getData("text/plain") || "").replace(/\r/g, "")); });
+  el.addEventListener("drop", (e) => { if (e.target === el) e.preventDefault(); });
+}
+const bubble = $("#bubble");
+function hideBubble() { bubble.hidden = true; }
+document.addEventListener("selectionchange", () => {
+  const sel = getSelection();
+  if (!item || !ed || !sel.rangeCount || !ed.isConnected || !ed.contains(sel.anchorNode) || !ed.contains(sel.focusNode)) return hideBubble();
+  if (sel.anchorNode.parentElement?.closest(".chip")) return;
+  const r = sel.getRangeAt(0);
+  lastRange = r.cloneRange();
+  if (sel.isCollapsed || !sel.toString().trim() || item.approved || playing) return hideBubble();
+  const rects = r.getClientRects(), q = rects[rects.length - 1]; if (!q) return hideBubble();
+  bubble.hidden = false;
+  bubble.style.top = (q.bottom + scrollY + 10) + "px";
+  bubble.style.left = Math.max(12, Math.min(q.right + scrollX - 60, document.documentElement.clientWidth - 140)) + "px";
+});
+for (const b of [bubble, $("#t-comment")]) b.addEventListener("pointerdown", (e) => e.preventDefault());
+bubble.addEventListener("mousedown", (e) => e.preventDefault());
+bubble.onclick = () => commentOnSelection();
+$("#t-comment").onclick = () => comment();
+
+// One Comment: on the selected words, or, with only a cursor in the text, at that spot.
+function comment() {
+  if (!item || item.approved || viewN !== latest().n) return;
+  const r = lastRange && ed.contains(lastRange.startContainer) ? lastRange : null;
+  if (r && !r.collapsed && r.toString().trim()) return commentOnSelection();
+  if (item.round) return toast("The agent is revising: select words to comment on them for the next round");
+  if (r || kfocus) return startChip();
+  toast("Select words or place the cursor in the post");
+}
+function commentOnSelection() {
+  if (!item || item.approved || viewN !== latest().n) return;
+  const r = lastRange;
+  if (!r || r.collapsed || !ed.contains(r.startContainer)) return toast("Select some words in the post first");
+  let s = offsetOf(ed, r.startContainer, r.startOffset), e = offsetOf(ed, r.endContainer, r.endOffset);
+  const t = textOf(ed);
+  while (s < e && /\s/.test(t[s])) s++;
+  while (e > s && /\s/.test(t[e - 1])) e--;
+  if (s >= e) return;
+  const id = uid();
+  const marks = wrapRange(ed, s, e, markOf(id, "draft"));
+  getSelection().removeAllRanges(); hideBubble(); lastRange = null;
+  notes.set(id, { kind: "comment", text: "", state: "draft" });
+  editNote(id, marks[marks.length - 1], true);
+}
+function editNote(id, anchor, fresh) {
+  const note = notes.get(id);
+  openPop(anchor, (pop) => {
+    pop.append(h("div", "k", note.kind === "chip" ? "COMMENT AT THIS SPOT" : "COMMENT ON THESE WORDS"));
+    if (note.kind === "comment") pop.append(h("div", "q", "“" + clip(quoteOf(id), 140) + "”"));
+    const ta = h("textarea"); ta.value = note.text; ta.placeholder = note.kind === "chip" ? "What should go here?" : "What should change?"; ta.rows = 2;
+    pop.append(ta);
+    const saveNote = () => { note.text = ta.value.trim(); if (note.kind === "chip") groupEls(id).forEach((c) => (c.textContent = note.text)); closePop(); };
+    let q = null; // one tap for a new comment; never over words already typed
+    if (note.kind === "comment" && fresh && !note.text) {
+      q = h("div", "quick");
+      for (const w of ["Too salesy", "Cut this", "Plainer", "More specific"]) { const b = h("button", "", w); b.onclick = () => { ta.value = w; saveNote(); }; q.append(b); }
+      pop.append(q);
+    }
+    const row = h("div", "row"), rm = h("button", "quiet", fresh ? "Cancel" : "Remove"), ok = h("button", "primary", "Save");
+    rm.onclick = () => removeMark(id); ok.onclick = saveNote;
+    row.append(rm, h("span", "sp"), ok); pop.append(row);
+    row.after(h("div", "re keys", "Enter saves · ⌘/Ctrl Enter saves and sends · Esc cancels"));
+    ta.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); saveNote(); return sendNow(); }
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); saveNote(); }
+      if (e.key === "Escape") { e.preventDefault(); closePop(); }
+    };
+    ta.oninput = () => { if (q) q.hidden = !!ta.value.trim(); if (item.status.draft.due) touch(); };
+    setTimeout(() => ta.focus({ preventScroll: true }), 30);
+    return () => { if (!note.text && notes.has(id)) removeMark(id); else touch(); };
+  });
+}
+function startChip() {
+  if (!item) return;
+  if (!editable()) return toast(item.round ? "The text is locked while the agent revises" : item.approved ? "Approved; reopen it to change it" : "Go back to the latest revision first");
+  let r = lastRange;
+  if (kfocus && !r) { r = document.createRange(); r.setStartBefore(kfocus.els[0]); }
+  if (!r || !ed.contains(r.startContainer)) { r = document.createRange(); r.setStart(...locate(ed, 0, false)); }
+  r = r.cloneRange(); r.collapse(true);
+  const skip = (r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement).closest("[data-skip], mark");
+  if (skip && skip.hasAttribute("data-skip")) r.setStartBefore(skip);
+  const at = offsetOf(ed, r.startContainer, r.startOffset);
+  const chip = h("span", "chip composing"), inp = h("input");
+  chip.dataset.skip = ""; chip.contentEditable = "false";
+  inp.placeholder = "Comment: what goes here?"; inp.size = 26; inp.enterKeyHint = "done";
+  chip.append(inp); r.insertNode(chip); hideBubble(); clearFocus();
+  let done = false;
+  const fin = (back) => {
+    if (done) return; done = true;
+    const v = inp.value.trim();
+    if (!v) chip.remove();
+    else { const id = uid(); chip.className = "chip draft"; chip.dataset.chip = id; chip.textContent = v; notes.set(id, { kind: "chip", text: v, state: "draft" }); }
+    if (back) { const c = document.createRange(); if (chip.isConnected) c.setStartAfter(chip); else c.setStart(...locate(ed, at, false)); ed.focus(); getSelection().removeAllRanges(); getSelection().addRange(c); }
+    touch();
+  };
+  inp.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); fin(false); return sendNow(); }
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); fin(true); }
+    if (e.key === "Escape") { e.preventDefault(); inp.value = ""; fin(true); }
+  };
+  inp.oninput = (e) => { e.stopPropagation(); inp.size = Math.max(26, inp.value.length + 2); };
+  inp.onblur = () => fin(false);
+  inp.focus();
+}
+$("#whole").onsubmit = (e) => { e.preventDefault(); addNote($("#wholein").value); $("#wholein").value = ""; $("#wquick").hidden = false; };
+$("#wholein").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); e.target.blur(); } });
+$("#wholein").addEventListener("input", () => ($("#wquick").hidden = !!$("#wholein").value.trim()));
+function addNote(v) { v = v.trim(); if (!v || !item || item.approved) return; notes.set(uid(), { kind: "note", text: v, state: "draft" }); touch(); }
+for (const w of ["Shorter", "Punchier", "Less salesy", "Plainer words"]) { const b = h("button", "", w); b.onclick = () => addNote(w); $("#wquick").append(b); }
+
+// What a mark in the post holds: a comment (on words, or at a spot), or one of the agent's changes.
+function openMark(el, keyboard) {
+  const id = el.dataset.c || el.dataset.chip;
+  if (id) {
+    const note = notes.get(id);
+    if (!note) return;
+    if (note.state === "sent") return openPop(el, (pop) => { pop.append(h("div", "k", "WITH THE AGENT"), h("div", "", note.text)); });
+    if (!keyboard) return editNote(id, el, false);
+    return openPop(el, (pop) => {
+      pop.append(h("div", "k", note.kind === "chip" ? "YOUR COMMENT AT THIS SPOT" : "YOUR COMMENT"));
+      if (note.kind === "comment") pop.append(h("div", "q", "“" + clip(quoteOf(id), 140) + "”"));
+      pop.append(h("div", "", note.text));
+      const row = h("div", "row"), rm = h("button", "quiet"), ed2 = h("button");
+      rm.append("Remove ", kbd("x")); ed2.append("Edit ", kbd("Enter"));
+      rm.onclick = () => removeMark(id); ed2.onclick = () => editNote(id, el, false);
+      row.append(rm, h("span", "sp"), ed2); pop.append(row);
+    });
+  }
+  if (!el.dataset.g) return;
+  const [n, g] = el.dataset.g.split(":").map(Number), seg = (segsFor(n) || []).find((s) => s.g === g);
+  if (!seg) return;
+  openPop(el, (pop) => {
+    pop.append(h("div", "k", seg.chip ? "YOUR COMMENT BECAME" : seg.ins.trim() ? "THE AGENT CHANGED" : "THE AGENT CUT"));
+    if (seg.chip) pop.append(h("div", "q", "→ " + seg.chip));
+    if (seg.del.trim()) pop.append(h("div", "was", clip(seg.del, 220)));
+    if (seg.ins.trim()) pop.append(h("span", "now", seg.ins.trim()));
+    if (seg.why) pop.append(h("div", "why", seg.why));
+    else pop.append(h("div", "re", "No reason given for this one."));
+    const row = h("div", "row"), back = h("button", ""), ok = h("button", "quiet");
+    back.append(seg.chip && !seg.del.trim() ? "Remove it " : "Put it back ", kbd("u")); ok.append("Close ", kbd("Esc"));
+    back.disabled = !(ed.contains(el) && editable()); back.title = "Counts as your own edit, which the agent keeps";
+    back.onclick = () => putBack(el, seg);
+    ok.onclick = () => { closePop(); clearFocus(); };
+    row.append(back, h("span", "sp"), ok); pop.append(row);
+  });
+}
+function putBack(el, seg) {
+  if (!(ed.contains(el) && editable())) return;
+  closePop(); clearFocus();
+  el.replaceWith(document.createTextNode(seg.del));
+  ed.normalize(); touch();
+}
+$("#slot").addEventListener("click", (e) => {
+  const t = e.target.closest("mark, .chip[data-chip], .chg, .cut, .more");
+  if (!t || !item) return;
+  if (t.classList.contains("more")) { feed = false; return refresh(); }
+  if (!getSelection().isCollapsed && t.tagName === "MARK") return;
+  if (!showChanges && (t.classList.contains("chg") || t.classList.contains("cut"))) return;
+  setFocus(groupOf(t), false);
+});
+$("#feedbtn").onclick = () => { feed = !feed; refresh(); };
+
+// ---------- Keyboard focus on marks (j / k) ----------
+const keyOf = (el) => el.dataset.g ? "g" + el.dataset.g : "m" + (el.dataset.c || el.dataset.chip);
+function marks() {
+  const el = surface(), seen = new Map();
+  for (const m of el.querySelectorAll(showChanges ? "mark, .chip[data-chip], .chg, .cut" : "mark, .chip[data-chip]")) {
+    const k = keyOf(m); if (!seen.has(k)) seen.set(k, { key: k, els: [] }); seen.get(k).els.push(m);
+  }
+  return [...seen.values()];
+}
+const groupOf = (el) => marks().find((g) => g.key === keyOf(el)) || { key: keyOf(el), els: [el] };
+function setFocus(g, keyboard) {
+  clearFocus();
+  if (!g) return;
+  kfocus = g;
+  g.els.forEach((e) => e.classList.add("kf"));
+  g.els[0].scrollIntoView({ block: "nearest", behavior: "smooth" });
+  openMark(g.els[0], keyboard);
+}
+function clearFocus() { if (kfocus) kfocus.els.forEach((e) => e.classList.remove("kf")); kfocus = null; }
+function stepFocus(dir) {
+  if (playing) return;
+  const all = marks();
+  if (!all.length) return toast("Nothing marked in this revision");
+  const at = kfocus ? all.findIndex((g) => g.key === kfocus.key) : -1;
+  const next = at < 0 ? (dir > 0 ? 0 : all.length - 1) : (at + dir + all.length) % all.length;
+  setFocus(all[next], true);
+}
+
+// ---------- Popover (a sheet at phone width) ----------
+const pop = $("#pop");
+function openPop(anchor, build) {
+  closePop(); pop.textContent = "";
+  pop._close = build(pop) || null;
+  pop.hidden = false;
+  const sheet = innerWidth < 720; pop.classList.toggle("sheet", sheet);
+  if (sheet) { pop.style.left = pop.style.top = ""; return; }
+  const r = anchor.getBoundingClientRect(), w = pop.offsetWidth, hh = pop.offsetHeight;
+  pop.style.left = Math.max(12, Math.min(r.left + scrollX, document.documentElement.clientWidth - w - 12)) + "px";
+  pop.style.top = (r.bottom + hh + 90 > innerHeight && r.top - hh - 8 > 0 ? r.top + scrollY - hh - 8 : r.bottom + scrollY + 8) + "px";
+}
+function closePop() { if (pop.hidden) return; pop.hidden = true; const f = pop._close; pop._close = null; if (f) f(); }
+document.addEventListener("pointerdown", (e) => {
+  if (!pop.hidden && !pop.contains(e.target) && !bubble.contains(e.target) && !e.target.closest("mark, .chg, .cut, .chip, #t-comment")) { closePop(); clearFocus(); }
+});
+if (window.visualViewport) visualViewport.addEventListener("resize", () => document.documentElement.style.setProperty("--kb", Math.max(0, innerHeight - visualViewport.height - visualViewport.offsetTop) + "px"));
+addEventListener("resize", () => item && renderLimits());
+
+// ---------- Keys ----------
+function startEditing() {
+  if (!editable()) return toast(item.round ? "The text is locked while the agent revises" : item.approved ? "Approved; reopen it to change it" : "Go back to the latest revision to edit");
+  const at = kfocus?.els[0];
+  closePop(); clearFocus();
+  ed.focus();
+  const sel = getSelection();
+  let r = lastRange && ed.contains(lastRange.startContainer) ? lastRange : null;
+  if (at && ed.contains(at)) { r = document.createRange(); r.setStartAfter(at); }
+  if (!r) { r = document.createRange(); r.selectNodeContents(ed); r.collapse(false); }
+  sel.removeAllRanges(); sel.addRange(r);
+}
+const help = $("#help");
+function toggleHelp(show = !help.open) {
+  if (show && !help.open) { closePop(); clearFocus(); help.showModal(); $("#helpclose").focus(); }
+  else if (!show && help.open) help.close();
+}
+let helpFrom = null;
+$("#helpbtn").onclick = () => { helpFrom = document.activeElement; toggleHelp(true); };
+$("#helpclose").onclick = () => toggleHelp(false);
+help.addEventListener("click", (e) => { if (e.target === help) toggleHelp(false); }); // the backdrop
+help.addEventListener("close", () => { if (helpFrom?.isConnected) helpFrom.focus(); helpFrom = null; });
+function pickItem(i) { const o = list[i]; if (o) select(o.id); }
+function stepItem(dir) { const at = list.findIndex((o) => o.id === item?.id); if (list.length) pickItem((at + dir + list.length) % list.length); }
+function stepRev(dir) { const n = viewN + dir; if (revOf(n)) showRev(n); }
+
+document.addEventListener("keydown", (e) => {
+  if (help.open) { // a modal: nothing on the page happens behind it
+    if (e.key === "?" || e.key === "Escape") { e.preventDefault(); toggleHelp(false); }
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+    e.preventDefault();
+    if (e.target.id === "wholein") { addNote(e.target.value); e.target.value = ""; $("#wquick").hidden = false; }
+    return item && sendNow();
+  }
+  if (e.key === "Escape") {
+    if (!pop.hidden) { closePop(); return clearFocus(); }
+    if (kfocus) return clearFocus();
+    if (playing) return playing();
+    return;
+  }
+  const t = e.target;
+  if (t.closest?.("input, textarea, [contenteditable='true'], [contenteditable='plaintext-only']") || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+  const key = e.key;
+  if ((key === "Enter" || key === " ") && t.closest?.("button, a, select")) return; // the button's own
+  const done = () => e.preventDefault();
+  if (key === "?") return done(), (helpFrom = document.activeElement), toggleHelp(true);
+  if (!item) return;
+  if (/^[1-9]$/.test(key)) return done(), pickItem(Number(key) - 1);
+  if (key === "[") return done(), stepItem(-1);
+  if (key === "]") return done(), stepItem(1);
+  if (key === "ArrowLeft" || key === "h") return done(), stepRev(-1);
+  if (key === "ArrowRight" || key === "l") return done(), stepRev(1);
+  if (key === "j" || key === "ArrowDown") return done(), stepFocus(1);
+  if (key === "k" || key === "ArrowUp") return done(), stepFocus(-1);
+  if (key === "r") return done(), replay();
+  if (key === "d") return done(), toggleChanges();
+  if (key === "f" && item.platform === "linkedin") return done(), (feed = !feed), refresh();
+  if (key === "s") return done(), sendNow();
+  if (key === "p") return done(), (drafts() && !item.round ? act("hold") : toast("Nothing waiting to send"));
+  if (key === "t") return done(), (item.round ? act("takeback") : toast("Nothing is with the agent"));
+  if (key === "a") {
+    done();
+    if (item.approved) return act("reopen");
+    if (Date.now() - approveArmed < 2000) { approveArmed = 0; return act("approve"); }
+    approveArmed = Date.now();
+    return toast("Press a again to approve");
+  }
+  if (key === "n") { done(); if (item.approved || viewN !== latest().n) return; return $("#wholein").focus(); }
+  if (key === "c") return done(), comment();
+  if (key === "i") return done(), startChip(); // the old instruction key
+  if (kfocus && (key === "x" || key === "Delete" || key === "Backspace")) {
+    done();
+    const id = kfocus.els[0].dataset.c || kfocus.els[0].dataset.chip;
+    return id && notes.get(id)?.state === "draft" ? removeMark(id) : toast("Only your own unsent markup can go");
+  }
+  if (kfocus && key === "u") {
+    done();
+    const el = kfocus.els[0], [n, g] = (el.dataset.g || ":").split(":").map(Number), seg = (segsFor(n) || []).find((s) => s.g === g);
+    return seg && editable() && ed.contains(el) ? putBack(el, seg) : toast("Only the agent's changes in the live text can be put back");
+  }
+  if (kfocus && key === "Enter") {
+    done();
+    const el = kfocus.els[0], id = el.dataset.c || el.dataset.chip;
+    if (id && notes.get(id)?.state === "draft") return editNote(id, el, false);
+    return startEditing();
+  }
+  if (key === "e" || key === "Enter") return done(), startEditing();
+});
+
+// ---------- Theme, start ----------
+const mq = matchMedia("(prefers-color-scheme: dark)");
+const theme = () => (document.documentElement.dataset.theme = mq.matches ? "dark" : "light");
+theme(); mq.addEventListener("change", theme);
+addEventListener("beforeunload", () => { if (dirty) save(); });
+loadList();
+</script>
+</body>
+</html>

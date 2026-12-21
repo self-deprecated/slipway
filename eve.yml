@@ -1,0 +1,16 @@
+# iOS builds on Quartz with eve: `eve submit testflight|device|check --wait` (see README.md).
+# Bundle id, team, signing and the TestFlight group live in eve's server config on Quartz.
+app: slipway
+project:
+  dir: ios
+  xcodegen: project.yml
+  scheme: Slipway
+check: {test: false}
+# Not part of the app. src/ (the server and CLI, a few hundred KB) is uploaded: scripts/ios-e2e.sh runs it.
+ignore:
+  - test/
+  - node_modules/
+  - dist/
+  - docs/assets/
+  - skill/
+  - cloud/
