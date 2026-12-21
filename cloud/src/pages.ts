@@ -1,854 +1,357 @@
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const repo = "https://github.com/self-deprecated/slipway";
 
 const SHARED_CSS = `
-:root {
-  /* Derived from Slipway's Liquid Glass icon: deep maritime twilight, cyan wave glow, frosted ice. */
-  --bg: #071120;
-  --bg-deep: #040b16;
-  --surface: #0e1d36;
-  --surface-2: #14284a;
-  --glass: rgba(16, 33, 62, 0.72);
-  --text: #eef6ff;
-  --muted: #93b0cf;
-  --dim: #6482a3;
-  --accent: #38e0f2;
-  --accent-hover: #74ecfa;
-  --accent-text: #041320;
-  --cobalt: #2d7dff;
-  --teal: #18c4b8;
-  --ok: #34d399;
-  --danger: #fb7185;
-  --amber: #fbbf24;
-  --line: rgba(148, 210, 255, 0.14);
-  --line-strong: rgba(148, 210, 255, 0.28);
-  /* Self-Deprecated's purple, shared across selfdeprecated.ai & 10and2.app */
-  --sd: #c084fc;
-  --radius: 16px;
-  --radius-sm: 10px;
-  --width: min(1100px, calc(100% - 40px));
-  --font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --display: 800 italic 1em/0.96 "Barlow Condensed", "DIN Condensed", "Arial Narrow", system-ui, sans-serif;
-  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  color-scheme: dark;
+@font-face {
+  font-family: "Instrument Serif";
+  src: url(/assets/instrument-serif-latin-400-normal.woff2) format("woff2");
+  font-display: swap;
 }
-
-* { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
+@font-face {
+  font-family: "Instrument Serif";
+  font-style: italic;
+  src: url(/assets/instrument-serif-latin-400-italic.woff2) format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Sans";
+  font-weight: 100 900;
+  src: url(/assets/dm-sans-latin-wght-normal.woff2) format("woff2");
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  --sea: #050f1d;
+  --deep: #030b15;
+  --paper: #fff9eb;
+  --mist: #b7c9dd;
+  --foam: #78ebef;
+  --gold: #ffc386;
+  --sd: #c084fc;
+  --line: #284157;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --serif: "Instrument Serif", "Times New Roman", serif;
+  --width: min(86%, 1216px);
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: 16px/1.6 var(--font);
+  background: var(--sea);
+  color: var(--paper);
+  font: 17px/1.55 "DM Sans", system-ui, sans-serif;
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
-  -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
+  overflow-wrap: anywhere;
 }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-code, pre { font-family: var(--mono); }
-button { font: inherit; cursor: pointer; }
-
-/* Sticky glass header */
-header.site {
-  position: sticky;
-  top: 0;
-  z-index: 40;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  background: rgba(7, 17, 32, 0.78);
-  border-bottom: 1px solid var(--line);
-}
-header.site .inner {
-  width: var(--width);
-  margin: 0 auto;
-  padding: 13px 0;
-  display: flex;
-  align-items: center;
-  gap: 18px;
-}
-header.site .brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 11px;
-  margin-right: auto;
-  min-width: 0;
-}
-header.site .name {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-weight: 760;
-  font-size: 19px;
-  letter-spacing: -0.02em;
-  color: var(--text);
-  text-decoration: none;
-  white-space: nowrap;
-}
-header.site .name img {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  display: block;
-  box-shadow: 0 4px 16px rgba(56, 224, 242, 0.22);
-}
-header.site .by {
-  font: 12.5px var(--mono);
-  color: var(--dim);
-  white-space: nowrap;
-}
-header.site .by b { color: var(--sd); font-weight: 500; }
-header.site nav.sections {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  font-size: 14.5px;
-}
-header.site nav.sections a { color: var(--muted); }
-header.site nav.sections a:hover { color: var(--text); text-decoration: none; }
-header.site .header-actions { display: flex; align-items: center; gap: 10px; }
-.pill-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 13px;
-  border-radius: 999px;
-  border: 1px solid var(--line-strong);
-  background: rgba(14, 29, 54, 0.7);
-  color: var(--text);
-  font-size: 13.5px;
-  font-weight: 600;
-  text-decoration: none;
-  white-space: nowrap;
-  transition: border-color .15s, background .15s, transform .15s;
-}
-.pill-link:hover { border-color: var(--accent); background: rgba(56, 224, 242, 0.1); text-decoration: none; }
-.pill-link.primary {
-  background: linear-gradient(135deg, #38e0f2, #22c3e6);
-  border-color: rgba(116, 236, 250, 0.45);
-  color: var(--accent-text);
-  box-shadow: 0 6px 20px rgba(56, 224, 242, 0.24);
-}
-.pill-link.primary:hover { background: linear-gradient(135deg, #74ecfa, #38e0f2); }
-
-/* Subpage container */
-main.doc {
-  width: min(740px, calc(100% - 40px));
-  margin: 48px auto 72px;
-  display: grid;
-  gap: 20px;
-}
-main.doc h1 {
-  margin: 0;
-  font-size: clamp(32px, 5vw, 44px);
-  line-height: 1.08;
-  letter-spacing: -0.03em;
-}
-main.doc h2 { margin: 0 0 8px; font-size: 19px; letter-spacing: -0.015em; }
-main.doc p, main.doc li { color: var(--muted); margin: 0; }
-main.doc ul { margin: 6px 0 0; padding-left: 20px; display: grid; gap: 8px; }
-.card {
-  background: var(--glass);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 22px 24px;
-  display: grid;
-  gap: 12px;
-  backdrop-filter: blur(12px);
-}
-.card pre {
-  margin: 0;
-  padding: 14px 16px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-deep);
-  border: 1px solid var(--line);
-  overflow-x: auto;
-  font-size: 13.5px;
-  color: var(--text);
-}
+a { color: var(--foam); text-underline-offset: .23em }
+a:hover { color: white }
+button, textarea { font: inherit; color: inherit }
+button { border: 0; background: none; padding: 0; cursor: pointer }
+button:disabled { opacity: .6; cursor: default }
+:focus-visible { outline: 3px solid var(--gold); outline-offset: 4px }
+::selection { color: var(--sea); background: var(--foam) }
+p, h1, h2, h3, figure, ul, pre { margin: 0 }
+h1, h2 { font: 400 clamp(46px, 5.1vw, 78px)/1.01 var(--serif); letter-spacing: -.025em; text-wrap: balance }
+h1 em, h2 em { color: var(--foam) }
+h3 { font-size: 21px; letter-spacing: -.025em }
+p, li { color: var(--mist) }
+code, pre { font-family: var(--mono); font-size: .88em }
+code, strong { color: var(--paper) }
+.wrap, .site { width: var(--width); margin-inline: auto }
+.site, .brand, .site nav, .name, .btn { display: flex; align-items: center }
+.site { gap: 32px; font-size: 15px; position: relative; z-index: 1 }
+header.site { min-height: 96px }
+.brand { gap: 16px; margin-right: auto }
+.site a { text-decoration: none; color: inherit }
+.site nav { gap: clamp(20px, 2.8vw, 46px); font-weight: 550 }
+.site nav a { padding-block: 10px }
+.site a:hover { color: var(--foam) }
+.name { gap: 11px; font: italic 37px/1 var(--serif); letter-spacing: -.03em }
+.name img { border-radius: 23% }
+.by { font: 12px var(--mono); white-space: nowrap }
+.by b { color: var(--sd); font-weight: 400 }
+.by:hover b { text-decoration: underline }
+.site nav .github { padding: 8px 17px; border: 1px solid #a2cde281; border-radius: 100px }
+.github:hover { background: #071626 }
+footer.site { margin-top: auto; flex-wrap: wrap; border-top: 1px solid var(--line); padding-block: 32px 48px; color: var(--mist) }
+footer .by { margin-right: auto }
+footer nav { flex-wrap: wrap }
 .btn {
   display: inline-flex;
-  align-items: center;
   justify-content: center;
-  gap: 8px;
+  font-size: 16px;
   font-weight: 700;
-  border: 1px solid rgba(116, 236, 250, 0.45);
-  border-radius: var(--radius-sm);
-  padding: 11px 18px;
-  background: linear-gradient(135deg, #38e0f2, #22c3e6);
-  color: var(--accent-text);
+  gap: 14px;
+  padding: 14px 24px;
+  color: var(--deep);
+  background: var(--foam);
+  border-radius: 99px;
   text-decoration: none;
-  box-shadow: 0 10px 26px rgba(56, 224, 242, 0.24);
-  transition: background .15s, transform .15s, box-shadow .15s;
 }
-.btn:hover { background: linear-gradient(135deg, #74ecfa, #38e0f2); box-shadow: 0 12px 30px rgba(56, 224, 242, 0.34); text-decoration: none; }
-.btn:disabled { opacity: 0.5; cursor: default; }
-
-/* Footer */
-footer.site {
-  margin-top: auto;
-  border-top: 1px solid var(--line);
-  background: rgba(4, 11, 22, 0.72);
+.btn:hover { background: #bafaff; color: var(--deep) }
+.kicker { font: 600 12px/1.5 var(--mono); letter-spacing: .14em; color: var(--foam); text-transform: uppercase; margin-bottom: 20px }
+.doc { width: min(var(--width), 700px); margin: clamp(40px, 6vw, 96px) auto 100px }
+.doc h1 { margin-bottom: 20px }
+.doc h2 { font-size: 38px; margin-bottom: 16px }
+.doc .card { padding-top: 28px; margin-top: 32px; border-top: 1px solid var(--line) }
+.doc ul { padding-left: 1.15em }
+.doc li + li, .doc p + p { margin-top: 14px }
+.doc li::marker { color: var(--foam) }
+#status, #actions { margin-top: 20px }
+#clerk-mount { display: flex; justify-content: center; margin-top: 16px }
+#clerk-mount > * { max-width: 100% }
+@media (max-width: 900px) {
+  :root { --width: 90% }
+  .site { gap: 14px }
+  .brand { display: block }
+  .name { font-size: 30px }
+  .name img { width: 31px; height: 31px }
+  .by { font-size: 11px }
 }
-footer.site .inner {
-  width: var(--width);
-  margin: 0 auto;
-  padding: 24px 0 34px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 14px 22px;
-  font-size: 14px;
-  color: var(--muted);
+@media (max-width: 650px) {
+  header.site { min-height: 84px }
+  .site nav { gap: 14px; font-size: 14px }
+  header.site .wide { display: none }
+  .site nav .github { padding: 8px 13px }
+  footer.site { display: block }
+  footer.site nav { margin-top: 10px }
 }
-footer.site .credit { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
-footer.site .credit a { color: var(--sd); font-weight: 600; }
-footer.site .links { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-left: auto; }
-footer.site .links a { color: var(--muted); }
-footer.site .links a:hover { color: var(--text); }
-footer.site .copy { width: 100%; font-size: 12.5px; color: var(--dim); padding-top: 6px; border-top: 1px solid rgba(148, 210, 255, 0.08); }
-
-@media (max-width: 820px) {
-  header.site nav.sections { display: none; }
-  header.site .by { display: none; }
+@media (max-width: 375px) {
+  header.site nav a:first-child:not(:last-child) { display: none }
 }
 `;
 
 const LANDING_CSS = `
-/* Hero */
+section { scroll-margin-top: 20px }
 .hero {
   position: relative;
   isolation: isolate;
-  padding: clamp(54px, 7vw, 92px) 0 clamp(56px, 6vw, 84px);
+  margin-top: -96px;
+  min-height: clamp(680px, 54vw, 840px);
+  display: grid;
+  align-items: center;
+  padding: 145px 0 96px;
+}
+.harbor {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: url(/assets/harbor.webp) no-repeat center / cover;
+  mask-image: linear-gradient(transparent, #000 14%, #000 81%, transparent);
+}
+.hero .kicker { display: flex; align-items: center; gap: 12px }
+.hero h1 { font-size: clamp(76px, 7.6vw, 116px); line-height: .96; letter-spacing: -.032em }
+.hero h1 em { display: block }
+.lede { max-width: min(41vw, 485px); margin: 26px 0 32px; font-size: clamp(18px, 1.4vw, 21px); color: #d3e2f1 }
+.actions { display: flex; gap: clamp(20px, 2.3vw, 38px); align-items: center; flex-wrap: wrap }
+.actions a + a { font-size: 16px; font-weight: 600; color: var(--paper); text-decoration-color: #7494ac; text-underline-offset: 6px }
+.actions a + a:hover { color: var(--foam) }
+@media (min-width: 1540px) {
+  .harbor { background-size: 1580px auto; mask-image: linear-gradient(90deg, transparent calc(50% - 790px), black 45%, black calc(50% + 620px), transparent calc(50% + 790px)), linear-gradient(transparent, black 14%, black 81%, transparent); mask-composite: intersect }
+}
+@media (max-width: 1120px) {
+  .harbor { background-position: 64% center }
+  .hero h1 { font-size: 7.9vw }
+}
+@media (max-width: 930px) {
+  .hero { min-height: 610px; padding: 136px 0 66px }
+  .harbor { background-size: 113% auto; background-position: 55% 52% }
+  .hero .kicker { font-size: 10px }
+  .lede { max-width: 46%; font-size: 17px }
+}
+@media (max-width: 740px) {
+  .hero { margin-top: 0; min-height: 0; padding: 44px 0 0; text-align: center }
+  .hero .kicker, .actions { justify-content: center }
+  .hero h1 { font-size: clamp(54px, 16.3vw, 90px) }
+  .lede { max-width: 410px; margin: 21px auto 24px; text-wrap: pretty }
+  .harbor { position: relative; grid-row: 2; height: min(89vw, 465px); margin-top: -14px; background-size: auto 114%; background-position: 92% 38%; mask-image: linear-gradient(transparent, black 21%, black 83%, transparent) }
+  .actions .btn { padding: 13px 20px }
+  .actions a + a { font-size: 15px }
+}
+.band { border-top: 1px solid var(--line); padding-block: clamp(60px, 7.4vw, 112px) }
+#how { padding: 26px 0 clamp(56px, 7vw, 108px) }
+.section-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 36px }
+.modes { display: flex; gap: clamp(20px, 2.5vw, 36px); border-bottom: 1px solid var(--line) }
+.modes button { font-weight: 550; color: var(--mist); padding: 12px 0; border-bottom: 2px solid transparent; margin-bottom: -1px }
+.modes button:hover, .modes [aria-pressed=true] { border-color: var(--foam); color: var(--foam) }
+.review {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  background: radial-gradient(ellipse at 23% 60%, #125670 0%, transparent 48%), linear-gradient(116deg,#0f3049,#07182a 60%);
+  border: 1px solid var(--line);
+  padding: 48px 6% 48px 3%;
+  border-radius: 26px;
+  gap: 4%;
+  position: relative;
+  isolation: isolate;
   overflow: hidden;
 }
-.hero::before {
-  content: "";
-  position: absolute;
-  inset: -120px -10% auto;
-  height: 760px;
-  z-index: -2;
-  background:
-    radial-gradient(640px 460px at 78% 28%, rgba(56, 224, 242, 0.22), transparent 68%),
-    radial-gradient(560px 480px at 22% 18%, rgba(45, 125, 255, 0.24), transparent 70%),
-    radial-gradient(900px 520px at 50% 0%, rgba(24, 196, 184, 0.12), transparent 70%);
-}
-.hero::after {
+.review::before {
   content: "";
   position: absolute;
   inset: 0;
   z-index: -1;
-  background-image:
-    linear-gradient(rgba(148, 210, 255, 0.045) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(148, 210, 255, 0.045) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: linear-gradient(180deg, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.25) 68%, transparent 100%);
+  background: repeating-radial-gradient(ellipse 42% 72% at 20% 76%, transparent 0 calc(10% - 1px), #8ddfff21 10%);
+  mask-image: linear-gradient(90deg, #000 0%, transparent 64%);
 }
-.hero-grid {
-  width: var(--width);
-  margin: 0 auto;
-  display: grid;
-  grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
-  gap: clamp(32px, 5vw, 64px);
-  align-items: center;
-}
-.kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font: 600 12.5px/1.3 var(--mono);
-  text-transform: uppercase;
-  letter-spacing: 0.13em;
-  color: var(--accent);
-  margin: 0 0 16px;
-}
-.kicker .dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 12px var(--accent);
-}
-.hero h1 {
-  margin: 0 0 20px;
-  font: 820 clamp(40px, 5.4vw, 66px)/1.02 var(--font);
-  letter-spacing: -0.038em;
-  text-wrap: balance;
-}
-.hero h1 .hl {
-  display: block;
-  background: linear-gradient(95deg, #6ef0ff 0%, #38e0f2 45%, #5aa2ff 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-.lede {
-  margin: 0 0 28px;
-  max-width: 540px;
-  font-size: clamp(16.5px, 1.35vw, 19px);
-  line-height: 1.6;
-  color: #c8ddf4;
-}
-
-/* Install command bar */
-.install-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  max-width: 470px;
-  padding: 7px 7px 7px 16px;
-  border-radius: 13px;
-  background: rgba(4, 11, 22, 0.86);
-  border: 1px solid var(--line-strong);
-  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  margin-bottom: 18px;
-}
-.install-bar .prompt-sign { color: var(--accent); font: 600 14px var(--mono); user-select: none; }
-.install-bar code {
-  font-size: 14px;
-  color: var(--text);
-  overflow-x: auto;
-  white-space: nowrap;
-  flex: 1;
-}
-.copy-btn {
-  flex: none;
-  border: 1px solid rgba(56, 224, 242, 0.28);
-  background: rgba(56, 224, 242, 0.14);
-  color: var(--accent);
-  font: 600 13px var(--font);
-  padding: 8px 13px;
-  border-radius: 9px;
-  transition: background .15s, color .15s, border-color .15s;
-}
-.copy-btn:hover { background: var(--accent); color: var(--accent-text); border-color: transparent; }
-.copy-btn.copied { background: var(--ok); color: #041911; border-color: transparent; }
-
-.hero-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-.btn-ghost {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 11px 16px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--line-strong);
-  background: rgba(14, 29, 54, 0.55);
-  color: var(--text);
-  font-weight: 620;
-  text-decoration: none;
-  transition: border-color .15s, background .15s;
-}
-.btn-ghost:hover { border-color: var(--accent); background: rgba(56, 224, 242, 0.09); text-decoration: none; }
-.meta-note {
-  margin: 0;
-  font-size: 13.5px;
-  color: var(--muted);
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-}
-.meta-note span::before { content: "·"; margin-right: 14px; color: var(--dim); }
-.meta-note span:first-child::before { content: none; margin: 0; }
-
-/* Hero phone showcase */
-.hero-stage {
+.review h3 { font: 400 clamp(36px, 3.2vw, 52px)/1.07 var(--serif); margin-bottom: 17px }
+.review p { max-width: 44ch }
+.review .fine { margin-top: 16px; font-size: 14px }
+.handset {
+  width: min(100%, 296px);
+  min-height: 534px;
+  margin: auto;
+  border-radius: 40px;
+  border: 7px solid #020509;
+  outline: 1px solid #86a4b9;
+  box-shadow: 0 0 0 3px #34485c, 0 32px 50px #0108118c;
   position: relative;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-}
-.hero-glow {
-  position: absolute;
-  width: 340px;
-  height: 340px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(56, 224, 242, 0.34), rgba(45, 125, 255, 0.14) 55%, transparent 74%);
-  filter: blur(28px);
-  z-index: -1;
-}
-.phone-bezel {
-  position: relative;
-  width: min(306px, 84vw);
-  padding: 10px;
-  border-radius: 44px;
-  background: linear-gradient(155deg, rgba(164, 220, 255, 0.32), rgba(14, 29, 54, 0.92) 38%, rgba(45, 125, 255, 0.26));
-  box-shadow: 0 32px 72px rgba(0, 0, 0, 0.62), inset 0 1px 1px rgba(255, 255, 255, 0.25);
-}
-.phone-bezel img {
-  display: block;
-  width: 100%;
-  height: auto;
-  border-radius: 35px;
-  background: #fff;
-}
-.float-pill {
-  position: absolute;
-  left: -36px;
-  bottom: -18px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 14px;
-  background: rgba(8, 20, 38, 0.94);
-  border: 1px solid var(--line-strong);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
-  max-width: 245px;
-}
-.float-pill img { width: 32px; height: 32px; border-radius: 8px; flex: none; }
-.float-pill strong { display: block; font-size: 12.5px; line-height: 1.2; color: var(--text); }
-.float-pill span { display: block; font-size: 11.5px; color: var(--muted); line-height: 1.3; margin-top: 2px; }
-
-/* Works-with strip */
-.works-with {
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-  background: rgba(4, 11, 22, 0.45);
-}
-.works-with .inner {
-  width: var(--width);
-  margin: 0 auto;
-  padding: 20px 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 24px;
-}
-.works-with .label {
-  font: 600 12px var(--mono);
-  text-transform: uppercase;
-  letter-spacing: 0.13em;
-  color: var(--dim);
-  margin-right: 4px;
-}
-.agent-chips { display: flex; flex-wrap: wrap; gap: 10px; }
-.agent-chip {
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(14, 29, 54, 0.65);
-  border: 1px solid var(--line);
-  font: 550 13.5px var(--font);
-  color: #d6e7fa;
-}
-
-/* Section wrapper */
-section.band {
-  width: var(--width);
-  margin: 0 auto;
-  padding: clamp(56px, 6.5vw, 86px) 0;
-}
-section.band + section.band { border-top: 1px solid rgba(148, 210, 255, 0.08); }
-.band-head { max-width: 680px; margin-bottom: 32px; }
-.band-head h2 {
-  margin: 0 0 12px;
-  font-size: clamp(28px, 3.6vw, 42px);
-  font-weight: 800;
-  line-height: 1.08;
-  letter-spacing: -0.03em;
-}
-.band-head p { margin: 0; color: var(--muted); font-size: 17px; }
-
-/* Interactive Demo */
-.demo-tabs {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 6px;
-  border-radius: 14px;
-  background: rgba(4, 11, 22, 0.72);
-  border: 1px solid var(--line);
-  margin-bottom: 24px;
-}
-.demo-tab {
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  padding: 9px 16px;
-  border-radius: 10px;
-  font-weight: 650;
-  font-size: 14.5px;
-  transition: background .15s, color .15s;
-}
-.demo-tab:hover { color: var(--text); }
-.demo-tab[aria-selected="true"] {
-  background: rgba(56, 224, 242, 0.16);
-  color: var(--accent);
-  box-shadow: inset 0 0 0 1px rgba(56, 224, 242, 0.34);
-}
-.demo-split {
-  display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
-  gap: 24px;
-  align-items: stretch;
-}
-.terminal {
-  background: var(--bg-deep);
-  border: 1px solid var(--line-strong);
-  border-radius: 18px;
+  background: #e9f1f3;
+  color: #0a2335;
+  color-scheme: light;
   overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  box-shadow: 0 22px 50px rgba(0, 0, 0, 0.42);
-}
-.term-bar {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 12px 16px;
-  background: rgba(14, 29, 54, 0.72);
-  border-bottom: 1px solid var(--line);
-  font: 500 12.5px var(--mono);
-  color: var(--muted);
-}
-.term-dot { width: 10px; height: 10px; border-radius: 50%; background: rgba(148, 210, 255, 0.22); }
-.term-bar .title { margin-left: 8px; }
-.term-body {
-  padding: 18px 20px;
-  font: 13.5px/1.65 var(--mono);
-  color: #cfe4fa;
-  flex: 1;
-  overflow-x: auto;
-  white-space: pre-wrap;
-}
-.t-cmd { color: #eef6ff; }
-.t-p { color: var(--accent); }
-.t-ok { color: var(--ok); }
-.t-dim { color: var(--dim); }
-.t-url { color: #74ecfa; text-decoration: underline; }
-.t-warn { color: var(--amber); }
-.t-del { color: var(--danger); }
-
-.demo-phone {
-  background: linear-gradient(160deg, rgba(22, 46, 82, 0.9), rgba(9, 20, 38, 0.96));
-  border: 1px solid var(--line-strong);
-  border-radius: 26px;
-  padding: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  box-shadow: 0 22px 50px rgba(0, 0, 0, 0.42);
-}
-.demo-phone-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 13px;
-  color: var(--muted);
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--line);
-}
-.demo-phone-head strong { color: var(--text); font-size: 14px; }
-.badge-pill {
-  font: 600 11.5px var(--mono);
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: rgba(56, 224, 242, 0.14);
-  color: var(--accent);
-}
-
-/* Interactive Markup surface */
-.mock-page {
-  background: #f8fafc;
-  color: #0f172a;
-  border-radius: 14px;
-  padding: 16px;
-  display: grid;
-  gap: 11px;
-}
-.mock-el {
-  text-align: left;
-  width: 100%;
-  border: 2px dashed transparent;
-  border-radius: 10px;
-  padding: 10px 12px;
-  background: #fff;
-  color: #0f172a;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
-  transition: border-color .15s, box-shadow .15s, transform .1s;
-}
-.mock-el:hover { border-color: rgba(37, 99, 235, 0.55); }
-.mock-el.selected {
-  border: 2px solid #2563eb;
-  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.18);
-}
-.mock-el small { display: block; font: 600 11px var(--mono); color: #2563eb; margin-bottom: 2px; }
-.mock-el.cta-mock { background: #1d4ed8; color: #fff; text-align: center; font-weight: 700; }
-.mock-el.cta-mock small { color: #bfdbfe; }
-.mock-composer {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.mock-composer input {
-  flex: 1;
-  min-width: 0;
-  border-radius: 10px;
-  border: 1px solid var(--line-strong);
-  background: rgba(4, 11, 22, 0.8);
-  color: var(--text);
-  padding: 10px 12px;
-  font: 14px var(--font);
-}
-.mock-composer button {
-  border: 0;
-  border-radius: 10px;
-  padding: 10px 14px;
-  background: var(--accent);
-  color: var(--accent-text);
-  font-weight: 700;
-  font-size: 13.5px;
-  white-space: nowrap;
-}
-
-/* Interactive Yay/Nay surface */
-.yn-card {
-  background: #ffffff;
-  color: #0f172a;
-  border-radius: 16px;
-  overflow: hidden;
-  display: grid;
-}
-.yn-media {
-  background: linear-gradient(145deg, #091d3a, #0e335c);
-  display: grid;
-  place-items: center;
-  padding: 22px;
-}
-.yn-media img { width: 120px; height: 120px; border-radius: 26px; box-shadow: 0 14px 30px rgba(0,0,0,0.4); }
-.yn-body { padding: 14px 16px 16px; }
-.yn-body small { font: 600 11px var(--mono); color: #64748b; letter-spacing: 0.06em; }
-.yn-body h4 { margin: 4px 0 4px; font-size: 18px; }
-.yn-body p { margin: 0; font-size: 13.5px; color: #475569; }
-.yn-actions { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
-.yn-btn {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 11px 10px;
-  font-weight: 700;
-  font-size: 14px;
-  transition: transform .1s, background .15s;
-}
-.yn-btn:active { transform: scale(0.97); }
-.yn-btn.nay { background: rgba(251, 113, 133, 0.16); color: #fda4af; border-color: rgba(251, 113, 133, 0.35); }
-.yn-btn.maybe { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; }
-.yn-btn.yay { background: rgba(52, 211, 153, 0.18); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.4); }
-
-/* Interactive Copy surface */
-.copy-card {
-  background: #ffffff;
-  color: #0f172a;
-  border-radius: 14px;
-  padding: 16px;
-  font-size: 14.5px;
-  line-height: 1.55;
-}
-.copy-meta { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 12.5px; color: #64748b; }
-.copy-avatar {
-  width: 30px; height: 30px; border-radius: 50%;
-  background: #2563eb; color: #fff; font-weight: 700; font-size: 12px;
-  display: grid; place-items: center;
-}
-.copy-inline-note {
-  display: inline-block;
-  padding: 1px 7px;
-  border-radius: 6px;
-  background: #fef3c7;
-  color: #92400e;
-  font: 600 12px var(--mono);
-  margin-left: 4px;
-}
-.copy-del { text-decoration: line-through; color: #b91c1c; background: #fee2e2; padding: 0 4px; border-radius: 4px; }
-.copy-add { color: #065f46; background: #d1fae5; padding: 0 4px; border-radius: 4px; font-weight: 600; }
-
-/* Screenshot tour */
-.tour-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 24px;
-}
-.tour-pill {
-  border: 1px solid var(--line);
-  background: rgba(14, 29, 54, 0.55);
-  color: var(--muted);
-  padding: 8px 14px;
-  border-radius: 999px;
-  font-size: 14px;
-  font-weight: 620;
-  transition: border-color .15s, background .15s, color .15s;
-}
-.tour-pill:hover { color: var(--text); border-color: var(--line-strong); }
-.tour-pill[aria-selected="true"] {
-  background: var(--accent);
-  color: var(--accent-text);
-  border-color: transparent;
-}
-.tour-stage {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-  gap: 32px;
-  align-items: center;
-  background: var(--glass);
-  border: 1px solid var(--line);
-  border-radius: 22px;
-  padding: clamp(22px, 3.5vw, 36px);
-}
-.tour-shot {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-}
-.tour-shot img {
-  display: block;
-  max-height: 490px;
-  max-width: 100%;
-  width: auto;
-  border-radius: 24px;
-  border: 1px solid rgba(148, 210, 255, 0.24);
-  box-shadow: 0 26px 60px rgba(0, 0, 0, 0.55);
-}
-.tour-copy h3 { margin: 0 0 10px; font-size: 26px; letter-spacing: -0.025em; }
-.tour-copy p { margin: 0 0 18px; color: var(--muted); font-size: 16.5px; }
-.tour-points { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
-.tour-points li {
-  display: flex;
-  gap: 10px;
-  align-items: baseline;
-  color: #d6e7fa;
   font-size: 15px;
 }
-.tour-points li::before { content: "→"; color: var(--accent); font-family: var(--mono); }
-
-/* Setup steps */
-.steps-grid {
+.handset::before { content: ""; display: block; width: 82px; height: 22px; background: #020509; border-radius: 18px; margin: 8px auto 12px }
+.handset :focus-visible { outline: 3px solid #a93c07; outline-offset: 2px }
+.phone-title { text-align: center; font-weight: 700; font-size: 14px; padding-bottom: 13px }
+.phone-title svg { vertical-align: -1px; margin-right: 4px }
+.booking { background: #fffaf0; padding-bottom: 19px; text-align: center }
+.booking svg, .poster svg { width: 100%; display: block }
+.booking button { display: block; margin-inline: auto; border-radius: 5px }
+.trip { font: 33px/1.15 var(--serif); margin-top: 13px; padding: 2px 6px }
+.time { font-size: 14px; line-height: 32px; padding-inline: 5px }
+.booking .book { background: #133b4d; color: white; font-weight: 600; padding: 8px 20px; margin-top: 10px }
+.booking button:hover, .booking [aria-pressed=true] { outline: 2px dashed #1379ec; outline-offset: 1px }
+.booking [aria-pressed=true] { outline-style: solid; outline-offset: 2px }
+.sheet { padding: 14px 16px 18px }
+.sheet label { display: flex; justify-content: space-between; align-items: center; font-size: 14px; font-weight: 650 }
+.sheet code { color: #22527c; font-weight: 400 }
+.sheet textarea { background: white; border: 1px solid #c6d6de; border-radius: 11px; width: 100%; padding: 9px; resize: none; display: block; line-height: 1.35; margin: 8px 0 12px; font-size: 16px }
+.send { background: #0860c7; color: white; width: 100%; padding: 10px; font-weight: 650; border-radius: 24px }
+.send:hover { background: #00469d }
+.poster { background: #fffaf0; text-align: center; border-radius: 14px; padding-block: 20px; margin: 4px 14px 0; overflow: hidden }
+.poster b { font: italic 40px/1 var(--serif) }
+.poster svg { margin-block: 18px }
+.verdict { display: flex; justify-content: space-between; padding: 18px 12px 0 }
+.verdict button { padding: 11px 15px; border-radius: 50px; background: #d4dfe8; font-weight: 650 }
+.verdict button:first-child { background: #ffd5d1; color: #a71a08 }
+.verdict button:last-child { background: #baefda; color: #086138 }
+.verdict button:hover, .verdict [aria-pressed=true] { box-shadow: 0 0 0 2px currentColor }
+.draft { background: white; border-radius: 14px; margin: 0 14px; padding: 20px; font-size: 19px; min-height: 231px }
+.draft small { display: block; font-size: 13px; margin-bottom: 16px; font-weight: 600; color: #435d74 }
+.draft mark { color: #044736; background: #bbf5d6 }
+.draft del { color: #9c3415 }
+.sheet .reason { height: 90px; font-size: 15px; color: #255279 }
+.console { padding: 22px; border-radius: 14px; background: var(--deep); margin-top: 26px; border: 1px solid var(--line); font: 14px/1.65 var(--mono) }
+.console b { display: block; margin-bottom: 15px; color: var(--mist); font: 12px var(--mono); letter-spacing: .12em; text-transform: uppercase }
+.console pre { white-space: pre-wrap; font-size: inherit; overflow-wrap: anywhere }
+.console pre::first-line { color: var(--paper) }
+.console pre + pre { margin-top: 14px }
+.result { color: var(--foam); margin-top: 16px; white-space: pre-wrap }
+.result:empty { margin: 0 }
+.receipt { display: flex; align-items: center; gap: 18px; margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line) }
+.receipt .result { margin: 0; flex: 1; min-width: 0 }
+.thumbnail { width: 113px; height: 118px; overflow: hidden; border-radius: 6px; flex: none }
+.thumbnail .booking { width: 282px; color: #0a2335; font: 15px/1.55 "DM Sans", sans-serif; transform-origin: top left; transform: scale(.4) }
+.thumbnail [aria-pressed=true] { outline-width: 5px }
+@media (max-width: 440px) { .receipt { flex-direction: column; align-items: start } }
+@media (max-width: 800px) {
+  .review { gap: 26px; padding-inline: 20px }
+  .console { padding: 14px; font-size: 13px }
+}
+@media (max-width: 740px) {
+  #how { padding-top: 16px }
+  .review { grid-template-columns: 100%; padding: 30px 16px; gap: 30px; background: radial-gradient(ellipse at 35% 18%, #14546b, #07182a 68%) }
+  .review::before { mask-image: linear-gradient(black,transparent 58%) }
+  .section-head { gap: 16px; margin-bottom: 24px }
+  .modes { justify-content: space-between; width: 100% }
+  .review h3 { font-size: 35px }
+  .review p { font-size: 16px }
+  .console { margin-top: 18px }
+  .handset { min-height: 505px }
+}
+.split { display: grid; grid-template-columns: 41% 53%; gap: 6%; align-items: start }
+.split h2 + p { max-width: 39ch; margin-top: 20px }
+#tour { grid-template-columns: 40% 54%; align-items: center }
+.steps { margin-top: 28px }
+.steps button {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px;
+  grid-template-columns: 30px 1fr;
+  text-align: left;
+  border-top: 1px solid var(--line);
+  padding-block: 14px;
+  width: 100%;
+  color: var(--mist);
 }
-.step-card {
-  background: var(--glass);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+.steps button span { font: 13px/26px var(--mono) }
+.steps button b { font-weight: 600 }
+.steps button:hover, .steps [aria-pressed=true] { color: var(--foam) }
+.steps small { grid-column: 2; font-size: 15px; color: var(--mist); margin-top: 5px }
+.steps [aria-pressed=false] small { display: none }
+.devices { position: relative; background: radial-gradient(closest-side, #104663, transparent); text-align: center }
+.devices a { display: block; position: relative }
+.devices img { display: block; width: 100%; border: 7px solid #020409; outline: 1px solid #6c8499; box-shadow: 0 16px 50px #010811ab; border-radius: 6%; height: auto }
+.devices .tablet { width: 68%; margin-left: 27% }
+.devices .phone { width: 37%; position: absolute; bottom: 54px; left: 3% }
+.devices .phone img { border-radius: 15% / 7% }
+.devices a::after {
+  content: "＋";
+  position: absolute;
+  right: 12px;
+  bottom: 14px;
+  width: 36px;
+  line-height: 36px;
+  border-radius: 50%;
+  color: white;
+  background: #051329e6;
 }
-.step-num {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: rgba(56, 224, 242, 0.14);
-  border: 1px solid rgba(56, 224, 242, 0.3);
-  color: var(--accent);
-  font: 700 13.5px var(--mono);
-  display: grid;
-  place-items: center;
+.devices a:hover::after { color: var(--deep); background: var(--foam) }
+.devices figcaption { margin-top: 44px; font-size: 14px; color: var(--mist) }
+dialog { background: transparent; padding: 0; border: 0; max-height: 96dvh; max-width: 96vw }
+dialog::backdrop { background: #010710ee }
+dialog img { display: block; width: auto; height: auto; max-width: 96vw; max-height: 94dvh }
+dialog button { position: fixed; top: 16px; right: 16px; background: var(--sea); border: 1px solid var(--mist); font-size: 30px; border-radius: 50%; width: 48px; height: 48px }
+body:has(dialog[open]) { overflow: hidden }
+.commands { display: grid; gap: 23px; counter-reset: step }
+.commands h3 { font: 600 17px/1.5 "DM Sans", sans-serif; margin-bottom: 10px }
+.commands h3::before { counter-increment: step; content: "0" counter(step); color: var(--foam); font: 14px var(--mono); margin-right: 14px }
+.command { display: flex; padding: 5px 7px 5px 16px; gap: 10px; align-items: center; justify-content: space-between; background: var(--deep); border: 1px solid var(--line); border-radius: 9px }
+.command button { font-size: 14px; font-weight: 600; color: var(--foam); flex: none; min-height: 42px; padding: 6px 12px; border-radius: 6px }
+.command button:hover { background: #153048 }
+.commands p { font-size: 15px }
+#self-host { margin-top: 68px; display: grid; grid-template-columns: 1fr 1fr; gap: 7% }
+#self-host article { padding-top: 26px; border-top: 1px solid var(--line) }
+#self-host p { margin: 10px 0 }
+#self-host a { font-size: 16px }
+details { border-top: 1px solid var(--line) }
+summary { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; cursor: pointer; list-style: none; padding-block: 19px; font-size: 19px; font-weight: 550 }
+summary::-webkit-details-marker { display: none }
+summary::after { content: "+"; color: var(--foam); font: 22px var(--mono) }
+details[open] summary::after { content: "−" }
+summary:hover { color: var(--foam) }
+details p { padding: 0 16px 24px 0 }
+@media (max-width: 800px) {
+  .split, #tour, #self-host { grid-template-columns: 100%; gap: 36px }
+  .devices { max-width: 520px; margin: auto }
+  .devices img { border-width: 4px }
+  .command { font-size: 15px }
+  .steps { display: flex; column-gap: clamp(11px, 4vw, 22px); font-size: clamp(14px, 4vw, 17px); overflow-x: auto; padding: 5px; margin: 18px -5px 0; scrollbar-color: var(--line) transparent }
+  .steps button { display: block; white-space: nowrap; border-top: 0; border-bottom: 2px solid var(--line); padding-block: 10px }
+  .steps [aria-pressed=true] { border-color: var(--foam) }
+  .steps button span, .steps small { display: none }
+  #tour { gap: 18px }
+  #caption { display: block; min-height: 72px; margin-top: 16px; font-size: 16px }
 }
-.step-card h3 { margin: 0; font-size: 18.5px; letter-spacing: -0.015em; }
-.step-card p { margin: 0; color: var(--muted); font-size: 14.5px; }
-.step-card pre {
-  margin: auto 0 0;
-  padding: 11px 13px;
-  border-radius: 10px;
-  background: var(--bg-deep);
-  border: 1px solid var(--line);
-  font-size: 13px;
-  color: #dff4ff;
-  overflow-x: auto;
-}
-
-/* Cloud vs Self-host */
-.compare-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px;
-}
-.tier-card {
-  background: var(--glass);
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  padding: 28px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.tier-card.featured {
-  border-color: rgba(56, 224, 242, 0.42);
-  background: linear-gradient(160deg, rgba(19, 44, 79, 0.85), rgba(9, 21, 41, 0.92));
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.38);
-}
-.tier-tag {
-  align-self: flex-start;
-  font: 600 12px var(--mono);
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(56, 224, 242, 0.14);
-  color: var(--accent);
-}
-.tier-card h3 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
-.tier-card > p { margin: 0; color: var(--muted); font-size: 15.5px; }
-.tier-list { margin: 4px 0 8px; padding: 0; list-style: none; display: grid; gap: 9px; }
-.tier-list li { display: flex; gap: 10px; font-size: 15px; color: #d6e7fa; }
-.tier-list li::before { content: "✓"; color: var(--ok); font-weight: 700; }
-
-/* FAQ */
-.faq-list { display: grid; gap: 10px; max-width: 820px; }
-.faq-list details {
-  background: var(--glass);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 16px 20px;
-}
-.faq-list details[open] { border-color: var(--line-strong); }
-.faq-list summary {
-  font-weight: 660;
-  font-size: 16.5px;
-  cursor: pointer;
-  list-style: none;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 14px;
-}
-.faq-list summary::-webkit-details-marker { display: none; }
-.faq-list summary::after { content: "+"; font: 500 20px var(--mono); color: var(--accent); }
-.faq-list details[open] summary::after { content: "−"; }
-.faq-list details p { margin: 12px 0 0; color: var(--muted); font-size: 15px; }
-
-/* Closing CTA */
-.closing {
-  margin-top: 12px;
-  border-radius: 24px;
-  padding: clamp(32px, 5vw, 52px);
-  background:
-    radial-gradient(500px 320px at 85% 20%, rgba(56, 224, 242, 0.22), transparent 70%),
-    linear-gradient(145deg, rgba(18, 41, 76, 0.92), rgba(7, 17, 32, 0.96));
-  border: 1px solid var(--line-strong);
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 24px;
-}
-.closing h2 { margin: 0 0 8px; font-size: clamp(26px, 3.6vw, 40px); line-height: 1.08; letter-spacing: -0.03em; }
-.closing h2 span { color: var(--accent); }
-.closing p { margin: 0; color: var(--muted); max-width: 520px; }
-
-@media (max-width: 920px) {
-  .hero-grid, .demo-split, .tour-stage, .steps-grid, .compare-grid { grid-template-columns: 1fr; }
-  .float-pill { left: 8px; top: auto; bottom: -16px; }
-  .hero-stage { padding-bottom: 18px; }
+@media (min-width: 801px) { #caption { display: none } }
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth }
+  @keyframes arrive { from { opacity: .25; transform: translateY(8px) } }
+  .result:not(:empty), .draft mark, .steps [aria-pressed=true] small { animation: arrive .32s ease-out }
+  .btn, .site a, button { transition: background-color .18s, color .18s, border-color .18s }
 }
 `;
 
@@ -856,29 +359,25 @@ interface ShellOptions {
   title: string;
   description?: string;
   body: string;
-  extraCss?: string;
-  extraScript?: string;
   isLanding?: boolean;
-  apiDomain?: string;
+  path?: string;
 }
 
 function shell(opts: ShellOptions) {
-  const desc =
-    opts.description ??
-    "Push private web previews, visual choices, and copy drafts from your coding agents straight to your phone.";
-  const api = opts.apiDomain ?? "slipway.selfdep.com";
+  const desc = opts.description ?? "Sign in to Slipway with your Self Deprecated account.";
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050f1d">
 <meta name="darkreader-lock">
 <title>${esc(opts.title)}</title>
 <meta name="description" content="${esc(desc)}">
+${opts.path ? `<meta property="og:url" content="https://slipway.link${opts.path}">` : '<meta name="robots" content="noindex">'}
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Slipway">
-<meta property="og:url" content="https://slipway.link/">
 <meta property="og:title" content="${esc(opts.title)}">
 <meta property="og:description" content="${esc(desc)}">
 <meta property="og:image" content="https://slipway.link/assets/og.jpg">
@@ -891,622 +390,386 @@ function shell(opts: ShellOptions) {
 <meta name="apple-itunes-app" content="app-id=6831313767">
 <link rel="icon" type="image/png" href="/assets/favicon.png">
 <link rel="apple-touch-icon" href="/assets/icon.png">
-<style>${SHARED_CSS}${opts.extraCss ?? ""}</style>
+${opts.isLanding ? '<link rel="preload" as="image" href="/assets/harbor.webp">' : ""}
+<style>${SHARED_CSS}${opts.isLanding ? LANDING_CSS : ""}</style>
 </head>
 <body>
 <header class="site">
-  <div class="inner">
-    <div class="brand">
-      <a class="name" href="https://slipway.link/"><img src="/assets/icon.png" alt="" width="34" height="34">Slipway</a>
-      <a class="by" href="https://selfdeprecated.ai">by <b>Self-Deprecated</b></a>
-    </div>
-    ${
-      opts.isLanding
-        ? `<nav class="sections" aria-label="Page sections">
-      <a href="#how">How it works</a>
-      <a href="#tour">Tour</a>
-      <a href="#setup">Setup</a>
-      <a href="#self-host">Self-host</a>
-      <a href="#faq">FAQ</a>
-    </nav>`
-        : `<nav class="sections" aria-label="Site navigation">
-      <a href="https://slipway.link/">Home</a>
-      <a href="https://slipway.link/support">Support</a>
-      <a href="https://slipway.link/privacy">Privacy</a>
-    </nav>`
-    }
-    <div class="header-actions">
-      <a class="pill-link" href="https://github.com/self-deprecated/slipway">GitHub</a>
-      <a class="pill-link primary" href="https://${esc(api)}/yaynay">Web Deck</a>
-    </div>
+  <div class="brand">
+    <a class="name" href="/"><img src="/assets/icon.png" alt="" width="40" height="40">Slipway</a>
+    <a class="by" href="https://selfdeprecated.ai">by <b>Self-Deprecated</b></a>
   </div>
+  <nav aria-label="Main">
+    ${opts.isLanding ? `<a href="#tour">Tour</a>
+    <a class="wide" href="#self-host">Self-host</a>
+    <a class="wide" href="#faq">FAQ</a>` : `<a href="/support">Support</a><a class="wide" href="/privacy">Privacy</a>`}
+    <a class="github" href="${repo}">GitHub ↗</a>
+  </nav>
 </header>
 ${opts.body}
 <footer class="site">
-  <div class="inner">
-    <span class="credit">Made by <a href="https://selfdeprecated.ai">Self-Deprecated</a></span>
-    <div class="links">
-      <a href="https://10and2.app">10 &amp; 2</a>
-      <a href="https://github.com/self-deprecated/slipway">GitHub</a>
-      <a href="https://www.npmjs.com/package/@self-deprecated/slipway">npm</a>
-      <a href="https://slipway.link/privacy">Privacy</a>
-      <a href="https://slipway.link/support">Support</a>
-    </div>
-    <div class="copy">© 2026 Self-Deprecated ApS · Slipway CLI &amp; server are MIT open source.</div>
-  </div>
+  <a class="by" href="https://selfdeprecated.ai">Made by <b>Self-Deprecated</b></a>
+  <nav aria-label="Footer">
+    <a href="https://10and2.app">10 &amp; 2</a>
+    <a href="${repo}">GitHub</a>
+    <a href="/privacy">Privacy</a>
+    <a href="/support">Support</a>
+  </nav>
 </footer>
-${opts.extraScript ? `<script>${opts.extraScript}</script>` : ""}
+${opts.isLanding ? `<script>${LANDING_SCRIPT}</script>` : ""}
 </body>
 </html>`;
 }
 
-const LANDING_SCRIPT = `
-(() => {
-  // Click-to-copy install commands
-  for (const btn of document.querySelectorAll("[data-copy]")) {
-    btn.addEventListener("click", async () => {
-      const text = btn.getAttribute("data-copy") || "";
-      try {
-        await navigator.clipboard.writeText(text);
-        const orig = btn.textContent;
-        btn.textContent = "Copied ✓";
-        btn.classList.add("copied");
-        setTimeout(() => { btn.textContent = orig; btn.classList.remove("copied"); }, 1800);
-      } catch {}
-    });
-  }
+// One sample project across the three review modes. Everything stays in this tab.
+const ferry = `<svg viewBox="0 0 300 138" aria-label="An orange ferry crossing the sound at sunset" role="img">
+  <path fill="#f3be84" d="M0 0h300v138H0z"/>
+  <circle fill="#fff3c9" cx="197" cy="61" r="43"/>
+  <path fill="#aa7760" d="M0 56l50-16 60 32 30-8 39 15 71-27 50-8v62H0z"/>
+  <path fill="#266374" d="M0 73l27-14 40 4 71 26 58-5 80-21 24-1v76H0z"/>
+  <path fill="#153d50" d="M0 75l82 14h119l99-15v18H0z"/>
+  <path stroke="#fdd892" stroke-width="2" d="M179 94h56m-69 6h44m-27 7h69m-85 7h68m-53 8h36"/>
+  <path fill="#143248" d="M52 104h120l-13 12H76zM92 93V77h13v16zm35-3V71h2v19"/>
+  <path fill="#fff8dd" d="M72 104V91h46v-6h23v8l11 11z"/>
+  <path stroke="#143248" stroke-width="5" stroke-dasharray="6 4" d="M79 98h65"/>
+  <path fill="#fd6039" d="M53 103h121l-10 8H64zM92 76h13v6H92z"/>
+  <path fill="none" stroke="#fcf1c7" stroke-width="2" d="M0 116h105m-82 6h35m-44-11h20m193 14h56"/>
+  <path d="M52 29q6-1 9 5 1-7 9-8m3-8q4 0 7 3 2-6 7-6" fill="none" stroke="#102838" stroke-width="2"/>
+</svg>`;
 
-  // Interactive demo tabs
-  const tabs = Array.from(document.querySelectorAll("[data-demo-tab]"));
-  const panels = Array.from(document.querySelectorAll("[data-demo-panel]"));
-  const term = document.getElementById("demo-term");
-  const termTitle = document.getElementById("demo-term-title");
+const screens = [
+  ["inbox", "Inbox", "Open the build from a notification. Your agent can point you straight to the page that changed with --look-at /pricing.", "Three deploys with release messages in the iPhone inbox"],
+  ["markup", "Markup", "Tap an HTML or SVG element. If you land on the label instead of the button, tap Bigger area. Type your note or say it out loud.", "A note on the Server box in a diagram, with Speak note and Bigger area controls"],
+  ["notes", "Notes", "Collect a few fixes before you send them. Each targeted note carries the selector, viewport and a screenshot with the element outlined.", "An unsent note beside an outlined screenshot of the selected box"],
+  ["yaynay", "Yay/Nay", "Swipe through images, clips or competing designs. Leave a voice reply when a yes or no won’t quite do it.", "A Yay/Nay card asking whether the Slipway icon looks sharp"],
+  ["copy", "Copy", "On a self-hosted server, edit a draft in place. Tap a change in the next revision to read the agent’s reason for it.", "A revised hackathon post with word changes highlighted and an Approve button"],
+];
 
-  const termMarkupBase = (extra = "") =>
-    '<span class="t-p">$</span> <span class="t-cmd">slipway deploy dist -m "Two hero layouts — which reads better?"</span>\\n' +
-    '<span class="t-ok">deployed</span> landing (static) → <span class="t-url">https://landing--you.slipway.link</span>\\n' +
-    '<span class="t-dim">push sent to iPhone (end-to-end encrypted)</span>\\n\\n' +
-    '<span class="t-p">$</span> <span class="t-cmd">slipway feedback landing --wait</span>\\n' +
-    (extra || '<span class="t-dim">waiting for review notes from Slipway iOS… (tap an element on the right →)</span>');
+function command(title: string, value: string) {
+  return `<div><h3>${title}</h3>
+    <div class="command"><code>${esc(value)}</code><button hidden aria-live="polite">Copy</button></div></div>`;
+}
 
-  const termYaynayBase = (extra = "") =>
-    '<span class="t-p">$</span> <span class="t-cmd">slipway yaynay push --question "Is the Liquid Glass icon sharp?" --image icon.png</span>\\n' +
-    '<span class="t-ok">pushed</span> 1 card in batch <span class="t-cmd">icon-check</span> → 1 notification sent\\n\\n' +
-    '<span class="t-p">$</span> <span class="t-cmd">slipway yaynay wait icon-check --json</span>\\n' +
-    (extra || '<span class="t-dim">waiting for verdict… (tap Nay, Maybe, or Yay on the right →)</span>');
-
-  const termCopyBase = (extra = "") =>
-    '<span class="t-p">$</span> <span class="t-cmd">slipway copy new launch --file post.md --platform linkedin</span>\\n' +
-    '<span class="t-ok">created</span> revision 1 on Copy tab\\n\\n' +
-    '<span class="t-p">$</span> <span class="t-cmd">slipway copy wait launch</span>\\n' +
-    (extra || '<span class="t-dim">owner is marking up the post… (click "Send round" on the right →)</span>');
-
-  let activeDemo = "markup";
-  let selectedEl = { selector: "#hero-cta", label: "Primary CTA button" };
-
-  function selectDemo(name) {
-    activeDemo = name;
-    for (const t of tabs) t.setAttribute("aria-selected", String(t.dataset.demoTab === name));
-    for (const p of panels) p.hidden = p.dataset.demoPanel !== name;
-    if (name === "markup") {
-      termTitle.textContent = "agent — slipway feedback";
-      term.innerHTML = termMarkupBase();
-    } else if (name === "yaynay") {
-      termTitle.textContent = "agent — slipway yaynay";
-      term.innerHTML = termYaynayBase();
-    } else {
-      termTitle.textContent = "agent — slipway copy";
-      term.innerHTML = termCopyBase();
-    }
-  }
-  for (const t of tabs) t.addEventListener("click", () => selectDemo(t.dataset.demoTab));
-
-  // Markup interaction
-  const mockEls = Array.from(document.querySelectorAll("[data-mock-selector]"));
-  const noteInput = document.getElementById("mock-note-input");
-  const sendNoteBtn = document.getElementById("mock-send-note");
-  for (const el of mockEls) {
-    el.addEventListener("click", () => {
-      for (const other of mockEls) other.classList.remove("selected");
-      el.classList.add("selected");
-      selectedEl = {
-        selector: el.getAttribute("data-mock-selector"),
-        label: el.getAttribute("data-mock-label"),
-      };
-      if (noteInput) noteInput.placeholder = "What should change on " + selectedEl.selector + "?";
-    });
-  }
-  if (sendNoteBtn) {
-    sendNoteBtn.addEventListener("click", () => {
-      const note = (noteInput?.value || "").trim() || "Make the contrast higher and shorten the label";
-      const safe = note.replace(/[<>&]/g, (c) => ({"<":"&lt;",">":"&gt;","&":"&amp;"}[c]));
-      term.innerHTML = termMarkupBase(
-        '<span class="t-ok">✓ 1 review note received</span>\\n' +
-        '  page:     <span class="t-cmd">/</span>\\n' +
-        '  element:  <span class="t-p">' + selectedEl.selector + '</span> (' + selectedEl.label + ')\\n' +
-        '  note:     "' + safe + '"\\n' +
-        '  shot:     <span class="t-dim">/tmp/slipway-notes/note-1.jpg (element outlined)</span>\\n\\n' +
-        '<span class="t-dim">Run \`slipway feedback landing done n_01\` after deploying the fix.</span>'
-      );
-      if (noteInput) noteInput.value = "";
-    });
-  }
-
-  // Yay/Nay interaction
-  for (const btn of document.querySelectorAll("[data-yn-verdict]")) {
-    btn.addEventListener("click", () => {
-      const v = btn.getAttribute("data-yn-verdict");
-      const cls = v === "yay" ? "t-ok" : v === "nay" ? "t-del" : "t-warn";
-      term.innerHTML = termYaynayBase(
-        '<span class="' + cls + '">✓ Verdict: ' + v.toUpperCase() + '</span>\\n' +
-        '  {"batch":"icon-check","id":"c_91","verdict":"' + v + '","finished":true}\\n\\n' +
-        '<span class="t-dim">Delivered to your agent thread in 120 ms.</span>'
-      );
-    });
-  }
-
-  // Copy interaction
-  const copyBtn = document.getElementById("copy-send-round");
-  const copyDraft = document.getElementById("copy-v1");
-  const copyRev = document.getElementById("copy-v2");
-  if (copyBtn && copyDraft && copyRev) {
-    let revised = false;
-    copyBtn.addEventListener("click", () => {
-      revised = !revised;
-      copyDraft.hidden = revised;
-      copyRev.hidden = !revised;
-      copyBtn.textContent = revised ? "Reset draft" : "Send round →";
-      if (revised) {
-        term.innerHTML = termCopyBase(
-          '<span class="t-ok">✓ Round 1 received:</span> inline instruction ⟦lead with the rule⟧\\n\\n' +
-          '<span class="t-p">$</span> <span class="t-cmd">slipway copy revise launch --file post-v2.md --summary "Shorter, rule up front"</span>\\n' +
-          '<span class="t-ok">✓ Revision 2 live</span> — diff animated on phone, ready for Approve.'
-        );
-      } else {
-        term.innerHTML = termCopyBase();
-      }
-    });
-  }
-
-  // Visual Tour switcher
-  const tourData = {
-    inbox: {
-      img: "/assets/iphone-inbox.webp",
-      alt: "Slipway Inbox on iPhone",
-      title: "Every deploy arrives like a message",
-      desc: "No hunting through terminals or localhost ports. Each preview lands in your Inbox with its branch, commit, and the exact question your agent wants answered.",
-      points: [
-        "End-to-end encrypted push notifications — the relay never sees your alert text",
-        "Deep-link straight to the page that changed with --look-at /pricing",
-        "Works with Slipway Cloud and any number of self-hosted Tailscale servers"
-      ]
-    },
-    markup: {
-      img: "/assets/iphone-markup.webp",
-      alt: "Tap-to-Markup and voice notes on iPhone",
-      title: "Point, speak, and send straight back",
-      desc: "Switch on Markup mode and tap any HTML or SVG element without triggering links or buttons. Type or dictate what should change using Apple Speech.",
-      points: [
-        "Captures the exact CSS selector, bounding rect, and viewport size",
-        "Automatically crops and outlines the element in a screenshot",
-        "Draft multiple notes across pages, then batch-send when ready"
-      ]
-    },
-    notes: {
-      img: "/assets/iphone-notes.webp",
-      alt: "Structured review notes with outlined screenshots",
-      title: "Context your agent can actually act on",
-      desc: "Instead of vague chat messages like 'move that box up a bit', your agent receives structured JSON plus outlined screenshots saved straight to disk.",
-      points: [
-        "Run slipway feedback my-app --wait in the background while you review",
-        "Agents inspect the outlined images and mark each note done after fixing",
-        "Notes stay private to your workspace and persist across releases"
-      ]
-    },
-    yaynay: {
-      img: "/assets/iphone-yaynay.webp",
-      alt: "Yay/Nay steering deck on iPhone",
-      title: "Fast decisions without a wall of chat",
-      desc: "When an agent needs a quick direction — a logo, a clip, two layout variants, or a pitch — it pushes a Yay/Nay card instead of interrupting your flow.",
-      points: [
-        "Supports images, 60 s video clips, live preview links, and side-by-side comparisons",
-        "Swipe Nay, Maybe, or Yay — or tap the mic for a spoken Reply",
-        "One notification per batch, with automatic delivery back to your agent"
-      ]
-    },
-    copy: {
-      img: "/assets/iphone-copy.webp",
-      alt: "Copy revisions on iPhone",
-      title: "Edit posts without chat ping-pong",
-      desc: "Mark up LinkedIn posts, announcements, or landing copy in place. Each agent revision plays in word-by-word with reasons attached to every edit.",
-      points: [
-        "See platform previews and character folds (LinkedIn & X) as you edit",
-        "Drop inline // instructions or edit sentences directly — agents preserve your edits",
-        "Step through revisions and tap Approve when the wording lands"
-      ]
-    },
-    ipad: {
-      img: "/assets/ipad-inspector.webp",
-      alt: "Slipway three-column Split View on iPad",
-      title: "Built natively for iPad too",
-      desc: "Full three-column Split View with a persistent sidebar, interactive preview canvas, hover element outlines, keyboard shortcuts, and a side-by-side Notes inspector.",
-      points: [
-        "Review desktop and tablet layouts at full fidelity with pointer hover",
-        "Draft and inspect notes beside the live page without covering content",
-        "Universal iPhone + iPad app with one shared Self Deprecated sign-in"
-      ]
-    }
-  };
-
-  const tourPills = Array.from(document.querySelectorAll("[data-tour]"));
-  const tourImg = document.getElementById("tour-img");
-  const tourTitle = document.getElementById("tour-title");
-  const tourDesc = document.getElementById("tour-desc");
-  const tourPoints = document.getElementById("tour-points");
-
-  for (const pill of tourPills) {
-    pill.addEventListener("click", () => {
-      const key = pill.getAttribute("data-tour");
-      const item = tourData[key];
-      if (!item) return;
-      for (const p of tourPills) p.setAttribute("aria-selected", String(p === pill));
-      if (tourImg) { tourImg.src = item.img; tourImg.alt = item.alt; }
-      if (tourTitle) tourTitle.textContent = item.title;
-      if (tourDesc) tourDesc.textContent = item.desc;
-      if (tourPoints) tourPoints.innerHTML = item.points.map((pt) => "<li>" + pt + "</li>").join("");
-    });
-  }
-
-  selectDemo("markup");
-})();
-`;
-
-export function landingPage(apiDomain: string) {
+export function landingPage(_apiDomain: string) {
   return shell({
-    title: "Slipway — What your agents made. Ready on your phone.",
-    description:
-      "Agents push private web previews, visual steering cards, and copy drafts with one command. Inspect, mark up, and steer from iPhone & iPad.",
-    extraCss: LANDING_CSS,
-    extraScript: LANDING_SCRIPT,
+    title: "Slipway — Review the build on your phone",
+    description: "Open your coding agent’s private preview on iPhone or iPad. Tap an element and send back a note with its selector, viewport and screenshot.",
     isLanding: true,
-    apiDomain,
+    path: "/",
     body: `<main>
   <section class="hero">
-    <div class="hero-grid">
+    <div class="harbor" aria-hidden="true"></div>
+    <div class="wrap">
+      <p class="kicker"><svg width="35" height="15" viewBox="0 0 35 15" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M0 5Q4 0 9 4T18 4T27 4T36 4M0 11Q4 6 9 10T18 10T27 10T36 10"/></svg>For Claude Code, Codex &amp; more</p>
+      <h1>Review the build <em>on your phone.</em></h1>
+      <p class="lede">Your coding agent sends a private preview to your iPhone or iPad. Tap what’s off, say what to change, and send back the exact element with a screenshot.</p>
+      <div class="actions">
+        <a class="btn" href="#how">Try a review <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2V16M3 10L9 16L15 10" stroke="currentColor" stroke-width="1.8" fill="none"/></svg></a>
+        <a href="#setup">Set up the CLI</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="how" class="wrap">
+    <div class="section-head">
+      <div><p class="kicker">Interactive demo</p><h2>“Make <em>this</em> bigger.”</h2></div>
+      <div class="modes" role="group" aria-label="Review examples" hidden>
+        <button aria-pressed="true" aria-controls="markup">Markup</button>
+        <button aria-pressed="false" aria-controls="verdict">Yay/Nay</button>
+        <button aria-pressed="false" aria-controls="revision">Copy</button>
+      </div>
+    </div>
+    <noscript><p>Turn on JavaScript to try the sample review, or <a href="#tour">see the app screenshots</a>.</p></noscript>
+    <div class="review" hidden>
+      <div class="handset">
+        <div id="markup">
+          <div class="phone-title"><svg width="11" height="13" viewBox="0 0 11 13" aria-hidden="true"><path fill="currentColor" d="M1 5h9v7H1z"/><path stroke="currentColor" fill="none" stroke-width="1.5" d="M3 6V4a2.5 2.5 0 0 1 5 0v2"/></svg>ferry--demo.slipway.link</div>
+          <div class="booking" role="group" aria-label="Select an element">
+            ${ferry}
+            <button class="trip" aria-pressed="false" data-selector="#route" data-note="Add the arrival port to the title.">The evening ferry</button>
+            <button class="time" aria-pressed="false" data-selector=".departure" data-note="Show the crossing time here too.">18:40 · Pier 3 · Copenhagen</button>
+            <button class="book" aria-pressed="true" data-selector="#book" data-note="Make this bigger. It’s hard to hit with my thumb.">Book a ticket</button>
+          </div>
+          <div class="sheet">
+            <label for="note">Note <code id="target">#book</code></label>
+            <textarea id="note" rows="2" maxlength="300"></textarea>
+            <button class="send" id="send">Send note ↑</button>
+          </div>
+        </div>
+        <div id="verdict" hidden>
+          <div class="phone-title">Yay/Nay · 1 of 1</div>
+          <div class="poster"><b>Last boat home</b>${ferry}<strong style="color:inherit">Use this for the night timetable?</strong></div>
+          <div class="verdict">
+            <button aria-pressed="false">Nay</button><button aria-pressed="false">Maybe</button><button aria-pressed="false">Yay</button>
+          </div>
+        </div>
+        <div id="revision" hidden>
+          <div class="phone-title">Copy · Timetable update</div>
+          <div class="draft" id="original"><small>Revision 1</small>We’re pleased to announce that starting Friday, the last ferry leaves at 23:00.</div>
+          <div class="draft" id="revised" hidden><small>Revision 2</small><del>We’re pleased to announce that starting Friday,</del> <mark>From Friday,</mark> the last ferry leaves at 23:00.</div>
+          <div class="sheet">
+            <p class="reason" id="reason">// Cut the announcement. Just tell me when the boat leaves.</p>
+            <button class="send" id="revise">Send instruction ↑</button>
+          </div>
+        </div>
+      </div>
       <div>
-        <p class="kicker"><span class="dot"></span>iPhone · iPad · CLI · Self-Hostable</p>
-        <h1>What your agents made.<span class="hl">Ready on your phone.</span></h1>
-        <p class="lede">
-          Agents deploy private web previews, visual choices, and copy drafts with one command.
-          You inspect them on your phone, tap or speak what should change, and send structured feedback straight back.
-        </p>
-
-        <div class="install-bar">
-          <span class="prompt-sign">$</span>
-          <code>npm i -g @self-deprecated/slipway</code>
-          <button class="copy-btn" type="button" data-copy="npm i -g @self-deprecated/slipway">Copy</button>
+        <div data-for="markup">
+          <h3>Which button? That one.</h3>
+          <p>Try the ferry page. Tap the title, departure time or button, then send a note. Watch what comes back to the terminal.</p>
+          <div class="console"><b>Agent · terminal</b><pre>$ slipway deploy dist --name ferry
+→ https://ferry--demo.slipway.link</pre><pre>$ slipway feedback ferry --wait --json</pre>
+            <div class="receipt" hidden><div class="thumbnail" inert></div><div class="result" role="status"></div></div></div>
         </div>
-
-        <div class="hero-actions">
-          <a class="btn" href="#setup">Get started in 30s</a>
-          <a class="btn-ghost" href="#how">Try interactive demo</a>
-          <a class="btn-ghost" href="https://github.com/self-deprecated/slipway">View source (MIT)</a>
+        <div data-for="verdict" hidden>
+          <h3>Would you run this poster?</h3>
+          <p>Sometimes your agent just needs a vote. Pick a verdict on the phone. The agent collects the answer by batch name.</p>
+          <div class="console"><b>Agent · terminal</b><pre>$ slipway yaynay push --batch night --image ferry.png --question "Use this for the night timetable?"</pre><pre>$ slipway yaynay wait night --json</pre><div class="result" role="status"></div></div>
         </div>
-
-        <p class="meta-note">
-          <span>Free on Slipway Cloud</span>
-          <span>Zero runtime dependencies</span>
-          <span>Shared account with <a href="https://10and2.app">10 &amp; 2</a></span>
-        </p>
-      </div>
-
-      <div class="hero-stage">
-        <div class="hero-glow" aria-hidden="true"></div>
-        <div class="phone-bezel">
-          <img src="/assets/iphone-yaynay.webp" alt="Slipway iOS app showing a Yay/Nay card with the Liquid Glass icon" width="540" height="1174">
+        <div data-for="revision" hidden>
+          <h3>Skip the preamble.</h3>
+          <p>On a self-hosted server, send an instruction right where the sentence needs work. Read the changes in place, then approve the final words.</p>
+          <div class="console"><b>Agent · terminal</b><pre>$ slipway copy new ferry --file post.md</pre><pre>$ slipway copy wait ferry</pre><div class="result" role="status"></div></div>
         </div>
-        <div class="float-pill">
-          <img src="/assets/icon.png" alt="" width="32" height="32">
-          <div>
-            <strong>landing · just now</strong>
-            <span>“Two hero layouts — which reads better?”</span>
-          </div>
-        </div>
+        <p class="fine">Simulated review. Your notes stay in this tab.</p>
       </div>
     </div>
   </section>
 
-  <div class="works-with">
-    <div class="inner">
-      <span class="label">Works with</span>
-      <div class="agent-chips">
-        <span class="agent-chip">Claude Code</span>
-        <span class="agent-chip">Codex</span>
-        <span class="agent-chip">T3 Code</span>
-        <span class="agent-chip">Cursor</span>
-        <span class="agent-chip">Any CLI / Agent Skill</span>
+  <section id="tour" class="wrap band split">
+    <div>
+      <p class="kicker">iPhone &amp; iPad</p>
+      <h2>Inside Slipway.</h2>
+      <div class="steps" role="group" aria-label="iPhone screenshots">
+        ${screens.map(([slug, name, text, alt], i) => `<button data-image="/assets/iphone-${slug}.webp" data-alt="${esc(alt)}" aria-pressed="${i === 0}">
+          <span>0${i + 1}</span><b>${name}</b><small>${text}</small>
+        </button>`).join("")}
       </div>
+      <p id="caption" aria-live="polite">${screens[0][2]}</p>
+      <noscript><style>.steps, #caption { display: none }</style>
+        ${screens.map(([slug, name]) => `<a href="/assets/iphone-${slug}.webp">${name}</a>`).join(" · ")}
+      </noscript>
     </div>
-  </div>
-
-  <section class="band" id="how">
-    <div class="band-head">
-      <p class="kicker"><span class="dot"></span>How it works</p>
-      <h2>Try the review loop right here</h2>
-      <p>Switch between visual markup, fast Yay/Nay steering, and collaborative Copy revisions to see what your agent sends and receives.</p>
-    </div>
-
-    <div class="demo-tabs" role="tablist" aria-label="Interactive Slipway workflows">
-      <button class="demo-tab" role="tab" aria-selected="true" data-demo-tab="markup">1. Tap-to-Markup</button>
-      <button class="demo-tab" role="tab" aria-selected="false" data-demo-tab="yaynay">2. Yay / Nay Deck</button>
-      <button class="demo-tab" role="tab" aria-selected="false" data-demo-tab="copy">3. Copy Revisions</button>
-    </div>
-
-    <div class="demo-split">
-      <div class="terminal">
-        <div class="term-bar">
-          <span class="term-dot"></span><span class="term-dot"></span><span class="term-dot"></span>
-          <span class="title" id="demo-term-title">agent — slipway feedback</span>
-        </div>
-        <pre class="term-body" id="demo-term"></pre>
-      </div>
-
-      <div class="demo-phone" data-demo-panel="markup">
-        <div class="demo-phone-head">
-          <strong>landing--you.slipway.link</strong>
-          <span class="badge-pill">MARKUP MODE</span>
-        </div>
-        <div class="mock-page">
-          <button type="button" class="mock-el" data-mock-selector="h1.hero-title" data-mock-label="Hero headline">
-            <small>h1.hero-title</small>
-            <strong>Ship agent prototypes faster</strong>
-          </button>
-          <button type="button" class="mock-el" data-mock-selector=".pricing-card" data-mock-label="Pricing summary">
-            <small>.pricing-card</small>
-            <span>Pro Plan · $0/mo during beta · Unlimited static previews</span>
-          </button>
-          <button type="button" class="mock-el cta-mock selected" data-mock-selector="#hero-cta" data-mock-label="Primary CTA button">
-            <small>#hero-cta</small>
-            Get Started Now →
-          </button>
-        </div>
-        <div class="mock-composer">
-          <input id="mock-note-input" type="text" placeholder="What should change on #hero-cta?" value="Make the button label shorter: Start free">
-          <button type="button" id="mock-send-note">Send note</button>
-        </div>
-      </div>
-
-      <div class="demo-phone" data-demo-panel="yaynay" hidden>
-        <div class="demo-phone-head">
-          <strong>Yay/Nay · 1 left</strong>
-          <span class="badge-pill">DECISION</span>
-        </div>
-        <div class="yn-card">
-          <div class="yn-media">
-            <img src="/assets/icon.png" alt="Liquid Glass Slipway icon" width="120" height="120">
-          </div>
-          <div class="yn-body">
-            <small>ICON-CHECK · DECISION</small>
-            <h4>Is the Liquid Glass icon sharp?</h4>
-            <p>Rendered at 1024×1024 for iOS &amp; iPadOS. Tap a verdict to send it straight back to the agent.</p>
-          </div>
-        </div>
-        <div class="yn-actions">
-          <button type="button" class="yn-btn nay" data-yn-verdict="nay">✕ Nay</button>
-          <button type="button" class="yn-btn maybe" data-yn-verdict="maybe">Maybe</button>
-          <button type="button" class="yn-btn yay" data-yn-verdict="yay">✓ Yay</button>
-        </div>
-      </div>
-
-      <div class="demo-phone" data-demo-panel="copy" hidden>
-        <div class="demo-phone-head">
-          <strong>Copy · Hackathon post</strong>
-          <span class="badge-pill">LINKEDIN</span>
-        </div>
-        <div class="copy-card">
-          <div class="copy-meta">
-            <span class="copy-avatar">SR</span>
-            <div><strong>Sam Rivers</strong> · LinkedIn preview</div>
-          </div>
-          <div id="copy-v1">
-            On Saturday I’m hosting a hackathon where you can’t touch your keyboard.
-            <span class="copy-inline-note">// lead with the rule</span><br><br>
-            You build a real app in a day by phoning your coding agents. Free, 50 places.
-          </div>
-          <div id="copy-v2" hidden>
-            <span class="copy-del">On Saturday I’m hosting</span> <span class="copy-add">Saturday: a hackathon with one rule. No keyboards.</span><br><br>
-            <span class="copy-add">Build</span> a real app in a day by <span class="copy-add">calling</span> your coding agents. Free, 50 places.
-          </div>
-        </div>
-        <div style="display:flex;justify-content:flex-end;">
-          <button type="button" class="btn" id="copy-send-round" style="padding:9px 15px;font-size:14px;">Send round →</button>
-        </div>
-      </div>
-    </div>
+    <figure class="devices">
+      <a class="tablet" href="/assets/ipad-inspector.webp"><img src="/assets/ipad-inspector.webp" alt="iPad with deploys, diagram and inspector side by side" loading="lazy" width="1100" height="1467"></a>
+      <a class="phone" href="/assets/iphone-inbox.webp"><img src="/assets/iphone-inbox.webp" alt="${screens[0][3]}" loading="lazy" width="540" height="1174"></a>
+      <figcaption>Tap either screen to enlarge.</figcaption>
+    </figure>
+    <dialog aria-label="Enlarged screenshot"><button aria-label="Close screenshot">×</button></dialog>
   </section>
 
-  <section class="band" id="tour">
-    <div class="band-head">
-      <p class="kicker"><span class="dot"></span>On iPhone &amp; iPad</p>
-      <h2>Native SwiftUI, built for fast judgment</h2>
-      <p>Inspect web builds, SVG diagrams, AR models, visual choices, and copy drafts without touching a laptop.</p>
-    </div>
-
-    <div class="tour-pills" role="tablist" aria-label="App screenshots">
-      <button class="tour-pill" role="tab" aria-selected="true" data-tour="inbox">Inbox</button>
-      <button class="tour-pill" role="tab" aria-selected="false" data-tour="markup">Tap-to-Markup</button>
-      <button class="tour-pill" role="tab" aria-selected="false" data-tour="notes">Structured Notes</button>
-      <button class="tour-pill" role="tab" aria-selected="false" data-tour="yaynay">Yay / Nay</button>
-      <button class="tour-pill" role="tab" aria-selected="false" data-tour="copy">Copy</button>
-      <button class="tour-pill" role="tab" aria-selected="false" data-tour="ipad">iPad Split View</button>
-    </div>
-
-    <div class="tour-stage">
-      <div class="tour-shot">
-        <img id="tour-img" src="/assets/iphone-inbox.webp" alt="Slipway Inbox on iPhone">
-      </div>
-      <div class="tour-copy">
-        <h3 id="tour-title">Every deploy arrives like a message</h3>
-        <p id="tour-desc">No hunting through terminals or localhost ports. Each preview lands in your Inbox with its branch, commit, and the exact question your agent wants answered.</p>
-        <ul class="tour-points" id="tour-points">
-          <li>End-to-end encrypted push notifications — the relay never sees your alert text</li>
-          <li>Deep-link straight to the page that changed with --look-at /pricing</li>
-          <li>Works with Slipway Cloud and any number of self-hosted Tailscale servers</li>
-        </ul>
-      </div>
-    </div>
-  </section>
-
-  <section class="band" id="setup">
-    <div class="band-head">
-      <p class="kicker"><span class="dot"></span>Quickstart</p>
-      <h2>Connect your agents in 30 seconds</h2>
-      <p>One lightweight npm package with zero runtime dependencies. Works on macOS, Linux, and Windows (Node ≥ 20).</p>
-    </div>
-
-    <div class="steps-grid">
-      <div class="step-card">
-        <div class="step-num">1</div>
-        <h3>Install the CLI</h3>
-        <p>Install globally or run on demand with <code>npx</code>. The bundled agent skill lives inside the package too.</p>
-        <pre>npm i -g @self-deprecated/slipway</pre>
-      </div>
-      <div class="step-card">
-        <div class="step-num">2</div>
-        <h3>Sign in once</h3>
-        <p>Authorize your machine in the browser using your Self Deprecated account (shared with <strong>10 &amp; 2</strong>).</p>
-        <pre>slipway login</pre>
-      </div>
-      <div class="step-card">
-        <div class="step-num">3</div>
-        <h3>Push a preview</h3>
-        <p>Slipway auto-detects <code>dist/</code>, <code>build/</code>, <code>out/</code>, or a plain HTML folder and pings your phone.</p>
-        <pre>slipway deploy -m "Check spacing"</pre>
-      </div>
-    </div>
-  </section>
-
-  <section class="band" id="self-host">
-    <div class="band-head">
-      <p class="kicker"><span class="dot"></span>Hosted or Self-Hosted</p>
-      <h2>Free on Slipway Cloud. Open source on your tailnet.</h2>
-      <p>Start immediately with zero infrastructure, or run the exact same CLI against your own MIT-licensed server over Tailscale.</p>
-    </div>
-
-    <div class="compare-grid">
-      <div class="tier-card featured">
-        <span class="tier-tag">Slipway Cloud · Free</span>
-        <h3>Zero setup over HTTPS</h3>
-        <p>Built on Cloudflare Workers, isolated SQLite workspaces, and R2 — works from cellular anywhere.</p>
-        <ul class="tier-list">
-          <li>Private static sites &amp; interactive mockups on isolated <code>*.slipway.link</code> origins</li>
-          <li>Tap-to-markup review notes with outlined screenshots &amp; voice dictation</li>
-          <li>Yay/Nay visual decisions, media clips, and side-by-side comparisons</li>
-          <li>Expiring view-only share links (<code>slipway share my-app --ttl 7d</code>)</li>
-          <li>End-to-end encrypted push notifications to iPhone &amp; iPad</li>
-        </ul>
-        <div style="margin-top:auto;padding-top:8px;display:flex;gap:10px;flex-wrap:wrap;">
-          <a class="btn" href="#setup">Start with slipway login</a>
-          <a class="btn-ghost" href="https://${esc(apiDomain)}/yaynay">Open Web Deck</a>
-        </div>
-      </div>
-
-      <div class="tier-card">
-        <span class="tier-tag">Self-Hosted · MIT Open Source</span>
-        <h3>Full Node apps on your Tailscale server</h3>
-        <p>Run <code>slipway serve</code> on your own Linux or macOS box with zero runtime npm dependencies.</p>
-        <ul class="tier-list">
-          <li>On-demand Node servers (Next standalone, SvelteKit, Nuxt, Astro, custom <code>--start</code>)</li>
-          <li>Atomic releases, health checks, and <code>rollback --with-data</code> SQLite snapshots</li>
-          <li>Per-app secrets (<code>slipway env</code>) and Linux <code>systemd</code> sandboxing</li>
-          <li>Full Copy collaborative editor &amp; direct T3 Code thread delivery</li>
-          <li>Pair the same iOS/iPadOS app via QR code (<code>slipway pair</code>)</li>
-        </ul>
-        <div style="margin-top:auto;padding-top:8px;display:flex;gap:10px;flex-wrap:wrap;">
-          <a class="btn-ghost" href="https://github.com/self-deprecated/slipway/blob/main/docs/self-hosting.md">Self-hosting guide</a>
-          <a class="btn-ghost" href="https://github.com/self-deprecated/slipway">GitHub repo</a>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="band" id="faq">
-    <div class="band-head">
-      <p class="kicker"><span class="dot"></span>FAQ</p>
-      <h2>Questions</h2>
-    </div>
-    <div class="faq-list">
-      <details>
-        <summary>Are my previews private?</summary>
-        <p>Yes. Every Slipway Cloud preview is authenticated and served on its own isolated subdomain (<code>&lt;app&gt;--&lt;workspace&gt;.slipway.link</code>) with <code>noindex</code> headers and host-only cookies. Nothing is public unless you explicitly mint an expiring share link with <code>slipway share</code>. Secrets like <code>.env*</code>, <code>*.pem</code>, and <code>*.key</code> are never uploaded.</p>
-      </details>
-      <details>
-        <summary>What’s free?</summary>
-        <p>Slipway v1.0 is completely free on both Slipway Cloud and the iPhone/iPad app — no paywalls or in-app purchases. The CLI and self-hosted server are open source under the MIT license.</p>
-      </details>
-      <details>
-        <summary>How does Slipway pair with 10 &amp; 2?</summary>
-        <p>Both apps share the same Self Deprecated account. Talk to your agents on the move with <a href="https://10and2.app">10 &amp; 2</a>, and when they build something visual to judge, they push it to Slipway so you can inspect it, mark it up, or swipe Yay/Nay.</p>
-      </details>
-      <details>
-        <summary>Which coding agents work with Slipway?</summary>
-        <p>Any agent that can run a shell command — Claude Code, Codex, T3 Code, Cursor, Aider, or your own scripts. The package ships with <a href="https://github.com/self-deprecated/slipway/blob/main/skill/slipway/SKILL.md"><code>skill/slipway/SKILL.md</code></a> so agents immediately know how to deploy, wait for notes, and push Yay/Nay cards.</p>
-      </details>
-      <details>
-        <summary>How do notifications stay private?</summary>
-        <p>Each paired phone generates an encryption key stored only on the device and your workspace. Before a push alert touches Apple’s APNs or our relay, the title and message are sealed with AES-256-GCM and decrypted locally inside Slipway’s iOS notification extension.</p>
-      </details>
-    </div>
-  </section>
-
-  <section class="band" style="padding-top:24px;">
-    <div class="closing">
+  <section class="wrap band" id="setup">
+    <div class="split">
       <div>
-        <h2>Your agents build in seconds.<br><span>Review from anywhere.</span></h2>
-        <p>Install the CLI, run <code>slipway login</code>, and ship your first private preview to your phone.</p>
+        <p class="kicker">Get started</p>
+        <h2>Send your <em>first build.</em></h2>
+        <p>Start in a terminal with Node 20 or later and a static build in <code>dist/</code>. Sign in on your phone and in the browser with the same Self Deprecated account.</p>
+        <p style="margin-top:16px"><a href="${repo}/blob/main/skill/slipway/SKILL.md">Read the agent skill ↗</a></p>
       </div>
-      <div style="display:grid;gap:12px;justify-items:start;">
-        <div class="install-bar" style="margin:0;">
-          <span class="prompt-sign">$</span>
-          <code>npm i -g @self-deprecated/slipway</code>
-          <button class="copy-btn" type="button" data-copy="npm i -g @self-deprecated/slipway">Copy</button>
-        </div>
-        <div style="display:flex;gap:12px;flex-wrap:wrap;">
-          <a class="btn" href="https://github.com/self-deprecated/slipway">Explore on GitHub</a>
-          <a class="btn-ghost" href="https://www.npmjs.com/package/@self-deprecated/slipway">View on npm</a>
-        </div>
+      <div class="commands">
+        ${command("Install the CLI", "npm install -g @self-deprecated/slipway")}
+        ${command("Approve this machine in your browser", "slipway login")}
+        ${command("Send a private preview", 'slipway deploy dist --name ferry -m "Can you reach the button?"')}
+        ${command("Wait for the notes", "slipway feedback ferry --wait")}
+        <p>Open the preview, mark it up, then tap <strong>Send updates</strong>. The waiting command prints your notes and saves the screenshots locally.</p>
       </div>
+    </div>
+    <div id="self-host">
+      <article>
+        <h3>Slipway Cloud</h3>
+        <p>For static builds, mockups and Yay/Nay cards. Each preview gets its own private address. Share a view-only link when someone else needs a look.</p>
+        <code>slipway share ferry --ttl 2h</code>
+      </article>
+      <article>
+        <h3>Self-hosted · MIT</h3>
+        <p>Need a running Node app, persistent data or Copy reviews? Run the server on your Tailscale network, then pair your phone with <code>slipway pair</code>.</p>
+        <a href="${repo}/blob/main/docs/self-hosting.md">Self-hosting guide ↗</a>
+      </article>
+    </div>
+  </section>
+
+  <section class="wrap band split" id="faq">
+    <div><p class="kicker">FAQ</p><h2>Before you deploy.</h2></div>
+    <div>
+      <details>
+        <summary>Who can open a preview?</summary>
+        <p>On Cloud, your workspace can open it. Each preview has a separate hostname and a sign-in cookie that stays on that host. Anyone with a share link can view the preview until you revoke the link or it expires.</p>
+      </details>
+      <details>
+        <summary>How long does the link last?</summary>
+        <p>A new Cloud preview lasts 14 days by default. Redeploying to the same name keeps the expiry. Set a different lifetime with <code>--ttl</code> or keep it with <code>slipway pin ferry</code>. Share links have their own clock and default to seven days.</p>
+      </details>
+      <details>
+        <summary>Which agents can use it?</summary>
+        <p>Any agent that can run the CLI, including Claude Code and Codex. The npm package includes a <a href="${repo}/blob/main/skill/slipway/SKILL.md">skill</a> with the commands to deploy, collect feedback and mark notes done.</p>
+      </details>
+      <details>
+        <summary>Can I use it with 10 &amp; 2?</summary>
+        <p>Yes. Both apps use your Self Deprecated account. Ask your agent for a change by voice in <a href="https://10and2.app">10 &amp; 2</a>. Have it deploy with Slipway so you can check the result when you’re parked.</p>
+      </details>
+      <details>
+        <summary>What does it cost?</summary>
+        <p>Cloud and the iPhone and iPad app are free at launch. The CLI and self-hosted server are open source under the MIT license. If you host it yourself, you cover the machine and domain.</p>
+      </details>
     </div>
   </section>
 </main>`,
   });
 }
 
+const LANDING_SCRIPT = `
+(() => {
+  const find = (selector) => document.querySelector(selector);
+  function choices(selector, select) {
+    const buttons = document.querySelectorAll(selector);
+    for (const button of buttons) {
+      button.addEventListener("click", () => {
+        for (const other of buttons) other.setAttribute("aria-pressed", String(button === other));
+        select(button);
+      });
+    }
+  }
+
+  const note = find("#note");
+  const target = find("#target");
+  const send = find("#send");
+  const result = (mode) => find("[data-for=" + mode + "] .result");
+  const output = (mode, text) => {
+    const el = result(mode);
+    el.textContent = text;
+    const box = el.getBoundingClientRect();
+    if (box.top < 0 || box.bottom > innerHeight) el.scrollIntoView({ block: "center" });
+  };
+  const labels = {
+    markup: "“Make <em>this</em> bigger.”",
+    verdict: "“Would you <em>ship it?</em>”",
+    revision: "“Get to <em>the point.</em>”",
+  };
+  choices(".modes button", (button) => {
+    const mode = button.getAttribute("aria-controls");
+    find("#how h2").innerHTML = labels[mode];
+    for (const panel of document.querySelectorAll("[data-for]")) {
+      panel.hidden = panel.dataset.for !== mode;
+      document.getElementById(panel.dataset.for).hidden = panel.hidden;
+    }
+  });
+  const drafts = new Map();
+  function selectTarget(button) {
+    drafts.set(target.textContent, note.value);
+    target.textContent = button.dataset.selector;
+    note.value = drafts.get(target.textContent) ?? button.dataset.note;
+    send.disabled = !note.value.trim();
+    find(".receipt").hidden = true;
+  }
+  note.value = find(".booking [aria-pressed=true]").dataset.note;
+  choices("#markup .booking button", selectTarget);
+  note.addEventListener("input", () => { send.disabled = !note.value.trim(); });
+  send.addEventListener("click", () => {
+    const shot = find("#markup .booking").cloneNode(true);
+    find(".thumbnail").replaceChildren(shot);
+    find(".receipt").hidden = false;
+    output("markup", [
+      "Note received · " + target.textContent,
+      "path       /",
+      "viewport   390 × 844",
+      "imageFile  bc27829f2e93.jpg",
+      "“" + note.value.trim() + "”"
+    ].join("\\n"));
+  });
+  choices(".verdict button", (button) => {
+    output("verdict", "Card answered · excerpt\\n" + JSON.stringify({ verdict: button.textContent.toLowerCase() }, null, 2));
+  });
+
+  const revise = find("#revise");
+  const reason = find("#reason");
+  const instruction = reason.textContent;
+  let round = 0;
+  revise.addEventListener("click", () => {
+    round = (round + 1) % 3;
+    find("#original").hidden = round !== 0;
+    find("#revised").hidden = round === 0;
+    reason.textContent = [instruction, "Agent · I kept the start date and cut the preamble.", "Approved. The agent has the final words."][round];
+    revise.textContent = ["Send instruction ↑", "Approve revision", "Try again"][round];
+    if (round === 1) result("revision").textContent = instruction + "\\n$ slipway copy revise ferry --file post.md";
+    if (round === 2) output("revision", "Approved · From Friday, the last ferry leaves at 23:00.");
+    if (!round) result("revision").textContent = "";
+  });
+  find(".review").hidden = find(".modes").hidden = false;
+
+  choices(".steps button", (button) => {
+    const phone = find(".phone");
+    const img = phone.querySelector("img");
+    img.alt = button.dataset.alt;
+    img.src = phone.href = button.dataset.image;
+    find("#caption").textContent = button.querySelector("small").textContent;
+  });
+  const dialog = find("dialog");
+  if (dialog.showModal) {
+    for (const link of document.querySelectorAll(".devices a")) {
+      link.setAttribute("aria-haspopup", "dialog");
+      link.addEventListener("click", (event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        const img = link.querySelector("img").cloneNode();
+        img.loading = "eager";
+        dialog.append(img);
+        dialog.showModal();
+      });
+    }
+    dialog.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.querySelector("img").remove());
+  }
+
+  for (const button of document.querySelectorAll(".command button")) {
+    button.hidden = false;
+    const command = button.previousElementSibling;
+    let timer;
+    button.addEventListener("click", async () => {
+      clearTimeout(timer);
+      try {
+        await navigator.clipboard.writeText(command.textContent);
+        button.textContent = "Copied";
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(command);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        button.textContent = "Selected";
+      }
+      timer = setTimeout(() => { button.textContent = "Copy"; }, 2000);
+    });
+  }
+})();
+`;
+
 export function privacyPage() {
   return shell({
     title: "Slipway Privacy Policy",
-    description: "How Slipway handles your account, private previews, encrypted push alerts, and voice input.",
+    path: "/privacy",
+    description: "How Slipway handles your account, previews, review notes, push alerts and voice input.",
     body: `<main class="doc">
-    <p class="kicker" style="margin-bottom:-8px;"><span class="dot"></span>Legal</p>
-    <h1>Privacy Policy</h1>
-    <p>Effective date: December 2026 · Publisher: Self-Deprecated ApS</p>
-    <div class="card">
-      <h2>What we collect</h2>
-      <ul>
-        <li><strong>Account info:</strong> Your email address and user ID via Clerk (shared Self Deprecated authentication across Slipway and 10 &amp; 2).</li>
-        <li><strong>Workspace content:</strong> Static web mockups, comparison cards, media, review notes, and screenshots you or your agents upload to your private workspace.</li>
-        <li><strong>Push notifications:</strong> Your device's APNs token is stored on our push relay to deliver end-to-end encrypted alerts. Notification text is encrypted with a per-device key that never leaves your phone and workspace.</li>
-        <li><strong>Voice input:</strong> Spoken replies and markup notes are transcribed using Apple's Speech framework. Audio is not stored by Slipway.</li>
-      </ul>
-    </div>
-    <div class="card">
-      <h2>Retention &amp; deletion</h2>
-      <p>Hosted previews expire automatically after 14 days unless pinned. Completed Yay/Nay media is purged after 7 days and decision records after 90 days. You can permanently delete your account and all hosted workspace data at any time inside the Slipway iOS app under <strong>Settings → Delete account</strong>.</p>
-    </div>
-    <div class="card">
-      <h2>Contact</h2>
-      <p>Questions or data requests: <a href="mailto:support@selfdeprecated.ai">support@selfdeprecated.ai</a></p>
-    </div>
+      <p class="kicker">Legal</p>
+      <h1>Privacy Policy</h1>
+      <p>Effective December 2026 · Self-Deprecated ApS</p>
+      <div class="card">
+        <h2>What we collect</h2>
+        <ul>
+          <li><strong>Account.</strong> Clerk handles sign-in and provides your email address and user ID. Slipway and 10 &amp; 2 use the same Self Deprecated account.</li>
+          <li><strong>Workspace.</strong> Slipway Cloud stores the previews, release details, comparison cards, media, notes and screenshots you or your agents upload. Your self-hosted server stores its own workspace content.</li>
+          <li><strong>Notifications.</strong> Our push relay stores your device’s Apple push token and account ID. Your workspace encrypts alert text with a per-device key before sending it to the relay. Slipway decrypts it on your device.</li>
+          <li><strong>Voice.</strong> Slipway uses Apple’s Speech framework for dictation. It prefers on-device recognition when available. Apple may process audio otherwise. Slipway does not store the audio.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h2>Retention and deletion</h2>
+        <p>New Cloud previews expire after 14 days by default. You can set a different lifetime or pin a preview to keep it. After you finish a Yay/Nay batch, Cloud schedules deletion of its media after seven days and its decision records after 90 days.</p>
+        <p>In the app, go to <strong>Settings → Account → Delete account</strong>. This permanently deletes your personal Cloud workspace, push registrations and shared Self Deprecated account, including your sign-in for 10 &amp; 2. Manage self-hosted data separately on your server.</p>
+      </div>
+      <div class="card">
+        <h2>Contact</h2>
+        <p>For questions or data requests, email <a href="mailto:support@selfdeprecated.ai">support@selfdeprecated.ai</a>.</p>
+      </div>
     </main>`,
   });
 }
@@ -1514,23 +777,24 @@ export function privacyPage() {
 export function supportPage() {
   return shell({
     title: "Slipway Support",
-    description: "Get help with Slipway Cloud, the CLI, iOS/iPadOS app, or self-hosting.",
+    path: "/support",
+    description: "Get help with Slipway Cloud, the CLI, the iPhone and iPad app, or self-hosting.",
     body: `<main class="doc">
-    <p class="kicker" style="margin-bottom:-8px;"><span class="dot"></span>Help</p>
-    <h1>Slipway Support</h1>
-    <div class="card">
-      <h2>Need help?</h2>
-      <p>Email <a href="mailto:support@selfdeprecated.ai">support@selfdeprecated.ai</a> with your account email and what happened, or open an issue on <a href="https://github.com/self-deprecated/slipway/issues">GitHub</a>.</p>
-    </div>
-    <div class="card">
-      <h2>Common tasks</h2>
-      <ul>
-        <li><strong>Install the CLI:</strong> Run <code>npm install -g @self-deprecated/slipway</code> (or <code>npx @self-deprecated/slipway</code>).</li>
-        <li><strong>Connect your laptop:</strong> Run <code>slipway login</code> to sign in via your browser.</li>
-        <li><strong>Self-hosted server:</strong> Open Settings → Servers → Add a server and scan your <code>slipway pair</code> QR code.</li>
-        <li><strong>Delete account:</strong> Open Settings → Account → Delete account in the iOS app.</li>
-      </ul>
-    </div>
+      <p class="kicker">Help</p>
+      <h1>Slipway Support</h1>
+      <p>Email <a href="mailto:support@selfdeprecated.ai">support@selfdeprecated.ai</a> with your account email and what happened. For a public bug report, <a href="${repo}/issues">open a GitHub issue</a>. Leave out tokens and private links.</p>
+      <div class="card">
+        <h2>Connect your computer</h2>
+        <p>With Node 20 or later, run <code>npm install -g @self-deprecated/slipway</code> or use <code>npx @self-deprecated/slipway</code>. Run <code>slipway login</code> in a terminal and sign in with the same account you use on your phone.</p>
+      </div>
+      <div class="card">
+        <h2>Pair a self-hosted server</h2>
+        <p>Connect both devices to your tailnet. Run <code>slipway pair</code> against your server. Scan its QR code with the Camera app, or enter the address and code under <strong>Settings → Servers → Add self-hosted server</strong>. See the <a href="${repo}/blob/main/docs/self-hosting.md">setup guide</a> for DNS and TLS.</p>
+      </div>
+      <div class="card">
+        <h2>Delete your account</h2>
+        <p>Open <strong>Settings → Account → Delete account</strong> in the app. This also deletes the shared account you use for 10 &amp; 2. Read the <a href="/privacy">Privacy Policy</a> for details.</p>
+      </div>
     </main>`,
   });
 }
@@ -1540,9 +804,8 @@ export function cliAuthPage(opts: { code: string; clerkPublishableKey: string; c
   const fapi = opts.clerkIssuer.replace(/^https?:\/\//, "");
   return shell({
     title: "Sign in to Slipway CLI",
-    apiDomain: opts.apiDomain,
     body: `<main class="doc">
-    <p class="kicker" style="margin-bottom:-8px;"><span class="dot"></span>CLI Authorization</p>
+    <p class="kicker">CLI sign-in</p>
     <h1>Authorize Slipway CLI</h1>
     <div class="card" id="box">
       <p>Code: <code>${esc(opts.code)}</code></p>
@@ -1604,7 +867,7 @@ export function previewAuthPage(opts: { app: string; host: string; to: string; c
   return shell({
     title: `Sign in to view ${opts.app}`,
     body: `<main class="doc">
-    <p class="kicker" style="margin-bottom:-8px;"><span class="dot"></span>Private Preview</p>
+    <p class="kicker">Private Preview</p>
     <h1>Opening ${esc(opts.app)}</h1>
     <div class="card">
       <div id="status"><p>Checking your Self Deprecated session…</p></div>

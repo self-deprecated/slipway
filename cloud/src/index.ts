@@ -405,6 +405,11 @@ export default {
         return Response.redirect(target, 302);
       }
 
+      // Malformed preview labels must never fall through to the marketing site or API.
+      if (host.replace(/\.$/, "").endsWith("." + env.PREVIEW_DOMAIN.toLowerCase())) {
+        return new Response("preview not found\n", { status: 404 });
+      }
+
       // 4. Control plane (`slipway.selfdep.com` or workers.dev during staging)
       return await handleControlPlane(req, env, url);
     } catch (err) {

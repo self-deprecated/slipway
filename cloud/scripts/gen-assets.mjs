@@ -14,6 +14,7 @@ const MIME = {
   ".webp": "image/webp",
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
 };
 
 const files = readdirSync(assetsDir).sort();
@@ -49,7 +50,7 @@ ${entries.join("\n")}
 
 export function serveSiteAsset(pathname: string, req: Request): Response | null {
   const name = pathname === "/favicon.ico" ? "favicon.png" : pathname.startsWith("/assets/") ? pathname.slice("/assets/".length) : "";
-  const asset = name ? ASSETS[name] : undefined;
+  const asset = Object.hasOwn(ASSETS, name) ? ASSETS[name] : undefined;
   if (!asset) return null;
 
   if (req.headers.get("if-none-match") === asset.etag) {

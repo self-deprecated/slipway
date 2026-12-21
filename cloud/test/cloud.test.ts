@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { base64Decode, base64Encode, sealPush, sha256Hex, signToken, verifyToken } from "../src/crypto.ts";
-import { landingPage, privacyPage, supportPage } from "../src/pages.ts";
+import { cliAuthPage, landingPage, previewAuthPage, privacyPage, supportPage } from "../src/pages.ts";
 import { serveSiteAsset } from "../src/site-assets.ts";
 import { contentTypeFor, parsePreviewHost, parseUserHost, previewHost } from "../src/types.ts";
 
@@ -75,4 +75,41 @@ test("landing, privacy, support pages and static site assets render cleanly", as
   );
   assert.equal(notMod?.status, 304);
   assert.equal(serveSiteAsset("/assets/missing.png", new Request("https://slipway.link/assets/missing.png")), null);
+});
+
+test("site pages use bundled assets, valid fragments and parseable inline scripts", () => {
+  const domain = "slipway.selfdep.com";
+  const clerk = { clerkPublishableKey: "test", clerkIssuer: "https://clerk.example" };
+  const landing = landingPage(domain);
+  const cli = cliAuthPage({ ...clerk, apiDomain: domain, code: "ABCD1234" });
+  const preview = previewAuthPage({ ...clerk, app: "demo", host: "demo--abcd.slipway.link", to: "/review" });
+
+  for (const html of [landing, privacyPage(), supportPage(), cli, preview]) {
+    assert.match(html, /name="darkreader-lock"/);
+    assert.match(html, /color-scheme: dark/);
+    assert.doesNotMatch(html, /href="[^"]*\/yaynay"/);
+    for (const [, fragment] of html.matchAll(/href="#([^"]+)"/g)) {
+      assert.ok(html.includes(`id="${fragment}"`), fragment);
+    }
+    for (const [, path] of html.matchAll(/(\/assets\/[\w.-]+)/g)) {
+      const response = serveSiteAsset(path, new Request("https://slipway.link" + path, { method: "HEAD" }));
+      assert.equal(response?.status, 200, path);
+      assert.equal(response?.body, null);
+      if (path.endsWith(".woff2")) assert.equal(response?.headers.get("content-type"), "font/woff2");
+    }
+    for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+      assert.doesNotThrow(() => new Function(script));
+    }
+  }
+
+  for (const auth of [cli, preview]) {
+    assert.match(auth, /id="status"/);
+    assert.match(auth, /id="clerk-mount"/);
+    assert.match(auth, /window\.Clerk\.mountSignIn/);
+  }
+  assert.match(cli, /id="actions"/);
+  assert.match(cli, /id="approve"/);
+  assert.match(cli, /\/api\/cli-auth\/approve/);
+  assert.match(preview, /\/api\/apps\/.*\/ticket/);
+  assert.equal(serveSiteAsset("/assets/constructor", new Request("https://slipway.link/assets/constructor")), null);
 });
