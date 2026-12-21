@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { base64Decode, base64Encode, sealPush, sha256Hex, signToken, verifyToken } from "../src/crypto.ts";
+import { landingPage, privacyPage, supportPage } from "../src/pages.ts";
+import { serveSiteAsset } from "../src/site-assets.ts";
 import { contentTypeFor, parsePreviewHost, parseUserHost, previewHost } from "../src/types.ts";
 
 test("previewHost, parsePreviewHost, and parseUserHost enforce single-level hostnames", () => {
@@ -50,4 +52,27 @@ test("sha256Hex and contentTypeFor work as expected", async () => {
   assert.equal(contentTypeFor("/assets/app.js"), "text/javascript; charset=utf-8");
   assert.equal(contentTypeFor("/index.html"), "text/html; charset=utf-8");
   assert.equal(contentTypeFor("/unknown"), "application/octet-stream");
+});
+
+test("landing, privacy, support pages and static site assets render cleanly", async () => {
+  const html = landingPage("slipway.selfdep.com");
+  assert.match(html, /@self-deprecated\/slipway/);
+  assert.match(html, /og:image.*slipway\.link\/assets\/og\.jpg/);
+  assert.match(html, /apple-itunes-app.*6831313767/);
+  assert.match(privacyPage(), /Privacy Policy/);
+  assert.match(supportPage(), /Slipway Support/);
+
+  const iconRes = serveSiteAsset("/assets/icon.png", new Request("https://slipway.link/assets/icon.png"));
+  assert.ok(iconRes);
+  assert.equal(iconRes.status, 200);
+  assert.equal(iconRes.headers.get("content-type"), "image/png");
+  const etag = iconRes.headers.get("etag");
+  assert.ok(etag);
+
+  const notMod = serveSiteAsset(
+    "/assets/icon.png",
+    new Request("https://slipway.link/assets/icon.png", { headers: { "if-none-match": etag } }),
+  );
+  assert.equal(notMod?.status, 304);
+  assert.equal(serveSiteAsset("/assets/missing.png", new Request("https://slipway.link/assets/missing.png")), null);
 });

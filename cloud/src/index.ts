@@ -2,6 +2,7 @@ import { clerkVerifier, sha256Hex, signToken, verifyToken } from "./crypto";
 import { DirectoryDO } from "./directory-do";
 import { cliAuthPage, landingPage, previewAuthPage, privacyPage, supportPage } from "./pages";
 import { RelayDO } from "./relay-do";
+import { serveSiteAsset } from "./site-assets";
 import { type Caller, type Env, HttpError, jsonResponse, NAME_RE, parsePreviewHost, parseUserHost, previewHost } from "./types";
 import { WorkspaceDO } from "./workspace-do";
 
@@ -219,8 +220,12 @@ function safeRedirectPath(raw: string): string {
 async function handleControlPlane(req: Request, env: Env, url: URL): Promise<Response> {
   const path = url.pathname;
 
-  // Public health check
+  // Public health check & static site assets
   if (path === "/health" && req.method === "GET") return jsonResponse({ ok: true });
+  if (req.method === "GET" || req.method === "HEAD") {
+    const asset = serveSiteAsset(path, req);
+    if (asset) return asset;
+  }
 
   // Public landing / privacy / support / CLI auth pages
   if (path === "/" && req.method === "GET") {
@@ -365,8 +370,12 @@ export default {
         return await relayStub(env).fetch(req);
       }
 
-      // 2. Preview apex (`slipway.link`) -> landing / privacy / support
+      // 2. Preview apex (`slipway.link`) -> landing / privacy / support / static assets
       if (host === env.PREVIEW_DOMAIN.toLowerCase()) {
+        if (req.method === "GET" || req.method === "HEAD") {
+          const asset = serveSiteAsset(url.pathname, req);
+          if (asset) return asset;
+        }
         if (url.pathname === "/privacy") {
           return new Response(privacyPage(), { headers: { "content-type": "text/html; charset=utf-8" } });
         }
