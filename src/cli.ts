@@ -37,7 +37,10 @@ Usage:
                                  they send some (exit 1 if --timeout passes first)
   slipway feedback <name> done <id>...
                                  Mark the notes you handled (feedback lists their ids)
-  slipway yaynay push --file cards.json [--thread <t3 thread id>] [--json]
+  slipway sessions <agent> [--json]
+                                 List local review destinations for claude, codex, copilot, gemini,
+                                 cursor, opencode, pi or t3. Use --thread agent:session or a T3 thread id.
+  slipway yaynay push --file cards.json [--thread <id>] [--json]
                                  Put steering questions in front of the owner: cards.json is an array of
                                  {batch, channel, stage, question (<=140 chars), kind, title, hook, details,
                                  media, url, options, ref, thread}; media paths are relative to the file
@@ -56,7 +59,7 @@ Usage:
   slipway yaynay list | rm <batch> [--json]
                                  Batches and how far they're answered; rm removes one with its media
   slipway copy new <id> --file post.md [--title "..."] [--platform linkedin|x|plain] [--author "Name"]
-                   [--image <file>]... [--video <file>] [--summary "..."] [--thread <t3 thread id>] [--json]
+                   [--image <file>]... [--video <file>] [--summary "..."] [--thread <id>] [--json]
                                  Put a piece of copy (a post, a paragraph) on the owner's Copy page as
                                  revision 1. They mark it up in place (comments, instructions in the text,
                                  their own edits); once they pause, it comes to the thread as one round
@@ -769,6 +772,18 @@ async function main() {
         });
         console.log(`\nOnce they're dealt with: slipway feedback ${name} done ${notes.map((n: { id: string }) => n.id).join(" ")}`);
       }
+      break;
+    }
+    case "sessions": {
+      if (positionals.length !== 1) fail("usage: slipway sessions <agent> [--json]");
+      const { sessions } = await import("./agents.ts");
+      const items = await sessions(positionals[0]);
+      if (values.json) return console.log(JSON.stringify(items, null, 2));
+      for (const item of items) {
+        const label = [item.status, item.group, item.title].join(" · ").replace(/\p{Cc}/gu, " ");
+        console.log(item.id + "  " + label);
+      }
+      if (!items.length) console.log("No visible sessions.");
       break;
     }
     case "yaynay": {

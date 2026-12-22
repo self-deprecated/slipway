@@ -1,16 +1,17 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { checkThread } from "./agents.ts";
 import { config } from "./config.ts";
 import { edits } from "./copy-diff.js";
 import { HttpError } from "./errors.ts";
-import { isVideo, MEDIA_RE, THREAD_RE } from "./yaynay.ts";
+import { isVideo, MEDIA_RE } from "./yaynay.ts";
 
 // Copy: one piece of text (a post, a paragraph) that the owner and an agent work on in place. The
 // agent writes whole revisions; the owner marks the text up where it stands (comments on words,
 // instructions typed into it, notes on the whole post, and edits of their own) and never writes
 // the copy into a chat. Markup is a draft, saved as it's made; once the owner pauses (or sends it)
-// it goes to the agent's T3 thread as one round, and the text stays locked until the agent's next
+// it goes to the agent's session as one round, and the text stays locked until the agent's next
 // revision answers it. The /copy page diffs each revision against the last and animates it.
 //
 // Kept per item in copy/<item>/item.json, its media beside it in media/ (content-addressed).
@@ -48,7 +49,7 @@ export type Item = {
   title: string;
   platform: Platform;
   author?: string; // shown on the post, as it would be on the platform
-  thread?: string; // the T3 thread rounds go to
+  thread?: string; // the session rounds go to
   media: string[];
   created: string;
   updated: string;
@@ -207,12 +208,6 @@ function cleanReasons(given: unknown): Reason[] | undefined {
     return { quote: str(r.quote, 2000, `reason ${i + 1}'s quote`, true)!.trim(), why: str(r.why, 500, `reason ${i + 1}'s why`, true)!.trim() };
   });
   return reasons.length ? reasons : undefined;
-}
-
-function checkThread(thread: unknown): string | undefined {
-  if (thread === undefined || thread === null || thread === "") return undefined;
-  if (typeof thread !== "string" || !THREAD_RE.test(thread)) throw new HttpError(400, `thread "${String(thread).slice(0, 40)}" is not a T3 thread id`);
-  return thread;
 }
 
 // --- what agents do ----------------------------------------------------------

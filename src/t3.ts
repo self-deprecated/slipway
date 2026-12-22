@@ -5,14 +5,17 @@ import os from "node:os";
 import path from "node:path";
 import { config } from "./config.ts";
 
-function t3(args: string[], input?: string): Promise<string> {
+function t3(args: string[], input?: string, bin = config.t3Bin ?? "t3-running"): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = execFile(config.t3Bin, args, { timeout: 60_000, killSignal: "SIGKILL" }, (err, stdout, stderr) => {
+    const child = execFile(bin, args, { timeout: 60_000, killSignal: "SIGKILL" }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
+      // After an upgrade, t3-running selects the CLI matching the still-running server.
+      // Only fall back if it couldn't start. A failed command may already have sent the message.
+      if (!config.t3Bin && bin === "t3-running" && err.code === "ENOENT") return resolve(t3(args, input, "t3"));
       // The CLI prints some failures on stdout. Never include auth output in a delivery error.
       if (args[0] === "auth") return reject(new Error(`T3 session ${args[2]} failed`));
       const detail = (stderr.trim() || stdout.trim() || err.message).split("\n")[0].slice(0, 400);
-      reject(new Error(`${config.t3Bin} exited ${err.code}: ${detail}`));
+      reject(new Error(`${bin} exited ${err.code}: ${detail}`));
     });
     child.stdin!.on("error", () => {}).end(input);
   });

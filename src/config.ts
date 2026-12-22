@@ -72,9 +72,12 @@ export const config = {
   // `slipway relay`: notifications only for Self Deprecated members (the session token's `plan`
   // claim). Off until the app sells the membership (docs/adr/0001-free-server-paid-app.md).
   requireMembership: env.SLIPWAY_REQUIRE_MEMBERSHIP === "1",
-  // Yay/Nay answers reach the agent's T3 thread with `t3 thread send` (T3 Code on this machine, same user)...
-  t3Bin: env.SLIPWAY_T3_BIN || "t3",
-  // ...once answering has paused this long (a finished batch goes sooner).
+  // Standalone agents are opt-in. The server and local session discovery use the same policy.
+  agentPolicy: env.SLIPWAY_AGENT_POLICY || path.join(path.dirname(configFile), "agents.json"),
+  agentBin: env.SLIPWAY_AGENT_BIN || "switchyard",
+  // Optional CLI override for Copy and Yay/Nay delivery to local T3 threads.
+  t3Bin: env.SLIPWAY_T3_BIN || undefined,
+  // Send Yay/Nay answers once answering has paused this long (a finished batch goes sooner).
   yaynayIdleSeconds: Number(env.SLIPWAY_YAYNAY_IDLE_S ?? 20),
   // How often expired apps (previews, --ttl) are looked for.
   sweepSeconds: Number(env.SLIPWAY_SWEEP_SECONDS ?? 3600),

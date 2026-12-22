@@ -49,7 +49,9 @@ Look at each screenshot (the element is outlined), make the changes, deploy agai
 
 When you need the user to steer (pick a direction, say whether a pitch or a clip is worth more work), not to review everything, put **Yay/Nay cards** on their phone. They swipe each one yay, nay or maybe (or tap an option), and the answers come back to you.
 
-Write `cards.json`, an array of cards, then push it with your T3 thread id so the answers reach this thread:
+For both Yay/Nay and Copy, pass your own session to `--thread` when you know it. Use a T3 thread id directly. For a standalone agent on a configured self-hosted server, use its exact prefixed id, such as `codex:<id>` or `claude:<id>`. On the server machine, `slipway sessions <agent> --json` lists visible sessions for `claude`, `codex`, `copilot`, `gemini`, `cursor`, `opencode`, `pi` or `t3`. Never guess by title or recency. When you cannot identify your own session, omit `--thread` and use the matching `wait` command below.
+
+Write `cards.json`, an array of cards, then push it for review.
 
 ```json
 [
@@ -71,16 +73,16 @@ Write `cards.json`, an array of cards, then push it with your T3 thread id so th
 ```
 
 ```bash
-slipway yaynay push --file cards.json --thread <t3 thread id>   # --json lists each card's id and ref
+slipway yaynay push --file cards.json --thread <session id>   # --json lists each card's id and ref
 slipway yaynay push --question "Ship the dark theme?" --options "Now|Later" --channel app --thread <id>   # one card
 ```
 
 - One question per card, at most 140 characters, that can be answered in a second or two. Steering, not final approval: never "review this 10-minute video for all issues".
 - `kind` is `pitch`, `media`, `url`, `choice`, `compare` or `text`; `stage` is `decision`, `pitch`, `storyboard`, `clip` or `preview`. `media` paths are relative to the JSON file: 1-4 images (JPEG, PNG, GIF, WebP), or one MP4/MOV video of at most 60 seconds. `url` (or `app` + optional `path` for an in-app preview) is for `kind: "url"`. For `kind: "compare"`, each option in `options` can include `description`, `media` (1-4 images), `url`, or `app`/`path` so the user can compare options visually, tap into any option full-screen, and pick a winner right from Yay/Nay. Optional `reasons` customizes nay reason chips. `ref` is your own id for the card (at most 64 characters), echoed back with its answer. A card's own `thread` overrides `--thread`.
-- The user gets one notification per batch. Each answer is saved at once; this thread then gets one Markdown summary per batch (each line: verdict, card id, ref, title, the nay reason and note) when the batch is finished, or after about 20 seconds without a new answer (they can also tap "Send now"). A busy thread usually gets it as its next turn. Persistent Astra gets it as input to the current turn when T3 can deliver it without interrupting work. If you `wait` for the batch and get its answers, the thread doesn't get them again. If T3 is down, the summary is retried until it arrives.
+- The user gets one notification per batch. Each answer is saved at once; this thread then gets one Markdown summary per batch (each line: verdict, card id, ref, title, the nay reason and note) when the batch is finished, or after about 20 seconds without a new answer (they can also tap "Send now"). A busy T3 thread usually gets it as its next turn. Persistent Astra gets it as input to the current turn when T3 can deliver it without interrupting work. If you `wait` for the batch and get its answers, the thread doesn't get them again. If T3 is down, the summary is retried until it arrives.
 - An **UNCLEAR** answer means the user didn't understand the card. Don't treat it as a nay: rewrite the question plainly (what is being decided, in everyday words, no internal jargon) and push it again as a new card.
 - A **REPLY** is the user's own answer in words (typed or dictated), in place of the options: read it as their answer to the question.
-- T3 doesn't tell you your thread id: pass it if you know it. Without one, wait for the answers instead: `slipway yaynay wait <batch> --timeout 2h --json` (in the background) returns when the batch is answered, or when the user pauses for about 20 seconds with new answers (`finished` is then false; wait again for the rest); each verdict has `id`, `ref`, `verdict` (`yay`, `nay`, `maybe` for skipped, `unclear`, `reply`, or the chosen option's id), `reason` and `note`. It exits 1 if the timeout passes first.
+- Without a session id, wait for the answers instead: `slipway yaynay wait <batch> --timeout 2h --json` (in the background) returns when the batch is answered, or when the user pauses for about 20 seconds with new answers (`finished` is then false; wait again for the rest); each verdict has `id`, `ref`, `verdict` (`yay`, `nay`, `maybe` for skipped, `unclear`, `reply`, or the chosen option's id), `reason` and `note`. It exits 1 if the timeout passes first.
 - `slipway yaynay stats [--channel <c>]` shows the like rate, yay / (yay + nay), per channel and stage, and the most common nay reasons. `slipway yaynay list` shows batches; `slipway yaynay rm <batch>` removes one (only remove your own).
 - Slipway only carries the questions and answers. How much to generate, and what to do with a nay, is up to you and your harness.
 
@@ -89,7 +91,7 @@ slipway yaynay push --question "Ship the dark theme?" --options "Now|Later" --ch
 When you're writing copy with the user (a post, an announcement, a paragraph for a page), don't iterate on it in chat. Put it on their **Copy page**: they mark the text up where it stands (comments on words, instructions typed into the text, notes on the whole thing, and their own edits), and each revision you send plays in on the same page, with struck words fading out and new ones fading in.
 
 ```bash
-slipway copy new hackathon-linkedin --file post.md --title "Hackathon announcement" --platform linkedin --thread <t3 thread id> [--author "Their Name"] [--image teaser.jpg | --video teaser.mp4] [--summary "first go"]
+slipway copy new hackathon-linkedin --file post.md --title "Hackathon announcement" --platform linkedin --thread <session id> [--author "Their Name"] [--image teaser.jpg | --video teaser.mp4] [--summary "first go"]
 slipway copy revise hackathon-linkedin --file post.md --summary "Shorter, with the rule up front" --reasons reasons.json
 ```
 

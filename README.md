@@ -105,6 +105,8 @@ Slipway automatically detects common build outputs:
 
 ## Workflows
 
+Self-hosted servers can deliver Copy and Yay/Nay replies to a T3 thread or an existing standalone coding session. See [agent setup and supported tools](docs/self-hosting.md#standalone-coding-sessions) for the optional Switchyard package. Any agent can collect replies with `wait`.
+
 ### Visual markup & review notes
 
 Review deploys on iPhone or iPad, tap any element (including SVG diagrams), dictate or type a note, and tap **Send updates**. Your agent pulls the structured notes and outlined screenshots right back into its loop:
@@ -154,8 +156,9 @@ Teach Claude Code, Codex, or any skill-aware coding agent how to deploy previews
 slipway deploy [dir] [--name <name>] [-m "<message>"] [--look-at /path] [--preview] [--ttl 7d] [--start "<cmd>"]
 slipway detect | list | info | open | qr | logs [-f] | releases | rollback [--with-data] | restart | rm
 slipway feedback <name> [done <id>...] [--wait [--timeout 30m]] [--images <dir>]
-slipway yaynay push --file cards.json | wait <batch> | stats | list | rm <batch>
-slipway copy new <id> --file post.md [--platform linkedin|x|plain] | revise <id> --file post.md | show | wait | list | rm
+slipway sessions <agent> [--json]
+slipway yaynay push --file cards.json [--thread <id>] | wait <batch> | stats | list | rm <batch>
+slipway copy new <id> --file post.md [--platform linkedin|x|plain] [--thread <id>] | revise <id> --file post.md | show | wait | list | rm
 slipway share <name> [--ttl 7d] [--revoke <id>]
 slipway pair | people [rm <id>]
 slipway env <name> [set --file .env | unset KEY] | access <name> <who> | pin <name>
