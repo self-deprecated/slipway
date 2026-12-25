@@ -89,11 +89,34 @@ async function authenticateApi(req: Request, env: Env): Promise<Caller | null> {
 
 // --- Preview host (`<app>--<wsSlug>.slipway.link`) -------------------------
 
+const SLUG_TTL_MS = 5 * 60_000;
+const MAX_SLUGS = 10_000;
+const slugs = new Map<string, { workspaceId: string; until: number }>();
+
+/**
+ * Which workspace a slug names, remembered per isolate so page assets don't all queue on the one global directory.
+ * It only picks the workspace: access is still checked on every request. Unknown slugs are never remembered, and
+ * requests never share a pending lookup (Workers forbids it).
+ */
+async function workspaceIdForSlug(env: Env, slug: string): Promise<string | null> {
+  const known = slugs.get(slug);
+  if (known && known.until > Date.now()) return known.workspaceId;
+  const res = await directoryStub(env).fetch(`https://dir.internal/workspace/by-slug/${encodeURIComponent(slug)}`);
+  if (!res.ok) {
+    slugs.delete(slug);
+    return null;
+  }
+  const { workspaceId } = (await res.json()) as { workspaceId: string };
+  slugs.delete(slug); // re-insert as newest
+  if (slugs.size >= MAX_SLUGS) slugs.delete(slugs.keys().next().value!);
+  slugs.set(slug, { workspaceId, until: Date.now() + SLUG_TTL_MS });
+  return workspaceId;
+}
+
 async function handlePreview(req: Request, env: Env, url: URL, app: string, wsSlug: string): Promise<Response> {
   const host = url.hostname.toLowerCase();
-  const dirRes = await directoryStub(env).fetch(`https://dir.internal/workspace/by-slug/${encodeURIComponent(wsSlug)}`);
-  if (!dirRes.ok) return new Response("preview not found\n", { status: 404 });
-  const { workspaceId } = (await dirRes.json()) as { workspaceId: string };
+  const workspaceId = await workspaceIdForSlug(env, wsSlug);
+  if (!workspaceId) return new Response("preview not found\n", { status: 404 });
   const ws = workspaceStub(env, workspaceId);
   const secret = cookieSecret(env);
 
@@ -175,7 +198,7 @@ async function handlePreview(req: Request, env: Env, url: URL, app: string, wsSl
   // 4. Resolve file in current release and stream from R2
   const accept = req.headers.get("accept") ?? "";
   const resolvedRes = await ws.fetch(
-    `https://ws.internal/internal/resolve-file?app=${encodeURIComponent(app)}&path=${encodeURIComponent(url.pathname)}&accept=${encodeURIComponent(accept)}`,
+    `https://ws.internal/internal/resolve-file?app=${encodeURIComponent(app)}&path=${encodeURIComponent(url.pathname)}&accept=${encodeURIComponent(accept)}&slug=${encodeURIComponent(wsSlug)}`,
   );
   if (!resolvedRes.ok) return new Response("not found\n", { status: resolvedRes.status });
   const resolved = (await resolvedRes.json()) as { redirect?: string; key?: string; sha256?: string; size?: number; contentType?: string };

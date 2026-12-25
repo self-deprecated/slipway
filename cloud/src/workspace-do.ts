@@ -558,6 +558,9 @@ export class WorkspaceDO extends DurableObject<Env> {
       const app = url.searchParams.get("app") ?? "";
       const reqPath = url.searchParams.get("path") ?? "/";
       const accept = url.searchParams.get("accept") ?? "";
+      // The Worker remembers slugs for a few minutes: after an account deletion this one may belong to someone else.
+      const slug = url.searchParams.get("slug");
+      if (slug !== null && slug !== this.getMeta("slug")) return jsonResponse({ error: "not found" }, 404);
       const appRow = this.sql
         .exec<{ current_release: string; expires_at: number | null }>(
           "SELECT current_release, expires_at FROM apps WHERE name = ?",
