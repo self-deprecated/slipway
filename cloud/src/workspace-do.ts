@@ -257,8 +257,9 @@ export class WorkspaceDO extends DurableObject<Env> {
   }
 
   private async ensureSeeded(wsId: string, wsSlug: string) {
-    this.setMeta("workspaceId", wsId);
-    this.setMeta("slug", wsSlug);
+    // Runs on every API request: write only what changed.
+    if (this.getMeta("workspaceId") !== wsId) this.setMeta("workspaceId", wsId);
+    if (this.getMeta("slug") !== wsSlug) this.setMeta("slug", wsSlug);
     if (this.getMeta("seeded")) return;
     this.setMeta("seeded", "1");
     // Seed a welcome static preview + a sample comparison Yay/Nay card so first sign-in & App Review have live content.
