@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { createWriteStream, statSync, type Stats as FileStat } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Transform } from "node:stream";
@@ -109,6 +109,14 @@ export async function readBatch(batch: string): Promise<Batch | null> {
   return text ? JSON.parse(text) : null;
 }
 
+function statOf(file: string) {
+  try {
+    return statSync(file, { throwIfNoEntry: false });
+  } catch {
+    return undefined; // unreadable, as in readBatch
+  }
+}
+
 async function writeBatch(b: Batch) {
   b.updated = new Date().toISOString();
   await mkdir(batchDir(b.batch), { recursive: true });
@@ -117,10 +125,36 @@ async function writeBatch(b: Batch) {
   await rename(tmp, batchFile(b.batch));
 }
 
-/** Every batch with cards, newest first. */
+// Batches as listBatches last read them, by file, so a poll parses only what changed. The file's stat decides, not
+// the writer: a failed write, or a backup restored under a running server, needs nothing here. ctime, as restoring
+// a file can bring back its old mtime; the inode, as moving a directory into place keeps its files' ctime.
+type Read = { name: string; file: string; stat: FileStat; batch: Batch | null };
+let lastRead = new Map<string, Read>();
+
+/** Every batch with cards, newest first. Shared between callers, so read-only: changes start from readBatch's own copy. */
 export async function listBatches(): Promise<Batch[]> {
-  const names = (await readdir(root()).catch(() => [])).filter((n) => BATCH_RE.test(n));
-  const batches = (await Promise.all(names.map(readBatch))).filter((b): b is Batch => !!b?.cards.length);
+  const dir = root();
+  const names = (await readdir(dir).catch(() => [])).filter((n) => BATCH_RE.test(n));
+  const reads: Read[] = [];
+  let pause = performance.now() + 5;
+  for (const name of names) {
+    // Sync, as async stats cost several times the CPU; other requests get a turn every 5 ms, should the disk be slow.
+    if (performance.now() > pause) {
+      await new Promise((resolve) => setImmediate(resolve));
+      pause = performance.now() + 5;
+    }
+    const file = `${dir}/${name}/batch.json`; // batchFile's path.join adds up over many batches
+    const stat = statOf(file);
+    if (!stat) continue;
+    const last = lastRead.get(file);
+    const same = last && last.stat.ino === stat.ino && last.stat.ctimeMs === stat.ctimeMs && last.stat.size === stat.size;
+    reads.push(same ? last : { name, file, stat, batch: null });
+  }
+  // Read after their stat, so a write in between shows as a change next time.
+  await Promise.all(reads.filter((r) => !r.batch).map(async (r) => void (r.batch = await readBatch(r.name))));
+  // One that couldn't be read isn't kept, so it is tried again next time.
+  lastRead = new Map(reads.filter((r) => r.batch).map((r) => [r.file, r]));
+  const batches = reads.map((r) => r.batch).filter((b): b is Batch => !!b?.cards.length);
   return batches.sort((a, b) => b.created.localeCompare(a.created));
 }
 
