@@ -32,6 +32,7 @@ services:
     restart: unless-stopped
     environment:
       SLIPWAY_DOMAIN: slip.example.com
+      SLIPWAY_URL: http://127.0.0.1:4780
       SLIPWAY_PROXY_SECRET: ${SLIPWAY_PROXY_SECRET}
       SLIPWAY_OWNERS: you@github # tailnet logins that see the dashboard and every app
     volumes:
@@ -86,9 +87,14 @@ http:
 Without a container: `npm install -g @self-deprecated/slipway` (or `git clone`), then
 `SLIPWAY_DOMAIN=… slipway serve` under your service manager (requires Node 24+ and `tar`).
 
+To deliver Copy feedback and Yay/Nay answers with `--thread`, run Slipway as the same user
+as T3 Code on the same host. Slipway looks for `t3-running` on the server's `PATH` to select
+the CLI matching the running server after an upgrade. If that helper is absent, it uses `t3`.
+Set `SLIPWAY_T3_BIN` on the server to choose a specific executable.
+
 ## 3. Deploy from your machines
 
-On the server, `docker compose exec slipway slipway token create laptop` prints a token. On
+For local administration, set `SLIPWAY_URL=http://127.0.0.1:4780` on the server as in the Compose example. Only this loopback address uses the local owner token file. On the server, `docker compose exec slipway slipway token create laptop` prints a token. On
 each machine that deploys (where your agents run):
 
 ```bash
@@ -119,3 +125,55 @@ encrypted for every paired device and only the phone can read it
 - Only Traefik may know `SLIPWAY_PROXY_SECRET`. Anything that can send it can claim to be any
   tailnet viewer.
 - `SLIPWAY_OWNERS` turns identity checks on; without it every app is open to your whole tailnet.
+
+## Standalone coding sessions
+
+Slipway Cloud uses `slipway connect` on your computer. A self-hosted server handles delivery itself.
+Both can send Copy and Yay/Nay replies to Claude Code, Codex, Copilot CLI, GitHub Copilot in VS Code,
+Gemini CLI, Antigravity CLI, Cursor, OpenCode, Pi and T3 Code. This is optional.
+Without it, omit `--thread` and use `slipway copy wait` or `slipway yaynay wait` from any agent.
+
+1. Install `@self-deprecated/switchyard` 0.2.2 (Node 22.13 or newer). From a
+   [Switchyard](https://github.com/self-deprecated/switchyard) checkout at that version, run `npm ci && npm pack`, then install the resulting tarball with
+   `npm install -g ./self-deprecated-switchyard-0.2.2.tgz`.
+2. Run the connector or server as the user who runs the coding tools. Make `switchyard` and the agent
+   CLIs available on its `PATH`, or set `SLIPWAY_AGENT_BIN` to the adapter executable's full path.
+3. Create `~/.config/slipway/agents.json` (or set `SLIPWAY_AGENT_POLICY` to its path). This
+   example allows follow-ups in two agents for a single project. Replace the path with yours.
+
+```json
+{
+  "agents": { "claude": true, "codex": true },
+  "projects": ["/home/me/projects/studio"],
+  "actions": ["follow_up"],
+  "maxRuntimeMode": "approval-required"
+}
+```
+
+Only enable this for trusted Slipway users and tokens. On self-hosted servers a token
+can choose the destination. On Cloud the submitting CLI binds the destination locally. The adapter checks visibility and permissions on each send. It
+keeps receipts and review text locally under the local Slipway data directory in `adapters/`.
+It does not pair with 10 & 2 or install hooks. Managed 10 & 2 installations are excluded.
+
+Run discovery on the **agent machine** with the same environment as the service. It lists
+local sessions and never exposes them through the Slipway API. Use the exact ID of the
+session that requested the review, including the prefix.
+
+```sh
+slipway sessions codex --json
+slipway copy new studio --file draft.md --thread 'codex:<session-id>'
+slipway yaynay push --question "Use this photo?" --thread 'claude:<session-id>'
+```
+
+On Cloud, plain T3 IDs and `t3:<id>` both use Switchyard. On self-hosted servers, a plain thread ID keeps Slipway’s existing queue handling, including Persistent Astra.
+An explicit `t3:<id>` uses Switchyard instead, with the same project restrictions and
+pending prompt checks as other agents. Enable `t3` in the policy to use this route.
+`SLIPWAY_T3_BIN` overrides the T3 CLI for both routes. A failed send never switches routes.
+
+The other prefixes are `copilot`, `vscode`, `gemini`, `antigravity`, `cursor`, `opencode` and `pi`. A card's own
+`thread` overrides the batch default. Open sessions depend on the same features as in
+10 & 2, including its Pi and Copilot extensions and OpenCode plugin where applicable.
+Some agents can only resume a closed session or need a different permission ceiling.
+If a question or approval blocks delivery, resolve it in the agent. If the adapter cannot
+confirm a send, check the session before submitting the feedback again. Retrying the
+same operation checks its saved receipt and avoids repeating an uncertain send.

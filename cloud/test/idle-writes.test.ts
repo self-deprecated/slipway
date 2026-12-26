@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
 // Newer than this package's Node types.
-const { registerHooks } = process.getBuiltinModule("node:module") as any;
-const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as any;
+const { registerHooks } = (process as any).getBuiltinModule("node:module");
+const { DatabaseSync } = (process as any).getBuiltinModule("node:sqlite");
 
 // Run the real workspace Durable Object on Node: SQLite in memory, R2 as a Set.
 registerHooks({
@@ -29,7 +29,7 @@ beforeEach(() => {
   const exec = (sql: string, ...args: any[]) => {
     if (/^\s*CREATE/.test(sql)) return db.exec(sql);
     const rows = db.prepare(sql).all(...args);
-    return { toArray: () => rows };
+    return { toArray: () => rows, one: () => rows[0] };
   };
   const env = {
     API_DOMAIN: "api.test",
