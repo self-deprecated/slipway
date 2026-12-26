@@ -535,14 +535,15 @@ const api = async (method, route, body) => {
 const enc = encodeURIComponent;
 
 let list = [];          // every item, as the list shows it
-let item = null;        // the active item, in full
+let item = null;        // the active item, in full (its `draft` may be old: the editor has the live one)
 let ed = null;          // the live text, with the owner's markup in it
 const viewer = h("div", "surface locked");
 let notes = new Map();  // id → { kind: comment | chip | note, text, state: draft | sent, lost?, quote? }
 let viewN = 0;          // the revision on screen
 let playing = null;     // skips the animation
 let showChanges = true, feed = false, held = false;
-let dirty = false, saveTimer = null, saving = null, lastRange = null, kfocus = null, approveArmed = 0, pollToken = 0;
+let dirty = false, saveTimer = null, saving = null, lastRange = null, kfocus = null, approveArmed = 0, pollToken = 0, loading = null;
+const tab = uid();      // names this page to the server, so its own saves don't end its long poll
 const segsCache = new Map();
 
 const latest = () => item.revisions.at(-1);
@@ -645,15 +646,28 @@ async function save() {
   const body = collect(), id = item.id;
   if (!body.text.trim()) return toast("The text can't be empty; undo with ⌘/Ctrl Z");
   dirty = false;
-  saving = api("PUT", `items/${enc(id)}/draft`, body).then(
+  saving = api("PUT", `items/${enc(id)}/draft?${known()}`, body).then(whole).then(
     (v) => { if (item?.id === id) receive(v); },
     async (err) => {
       toast(err.message);
-      if (err.status === 409 && item?.id === id) receive(await api("GET", `items/${enc(id)}`).catch(() => item), true);
-      else if (item?.id === id) dirty = true;
+      const v = err.status === 409 && item?.id === id && (await api("GET", `items/${enc(id)}?have=`).catch(() => null));
+      if (item?.id !== id) return;
+      if (v) receive(v, true); else dirty = true;
     },
   ).finally(() => { saving = null; });
   await saving;
+}
+
+// Saves and the long poll say which version of the item the page has. While it holds, the reply
+// leaves out the revisions, the round and the approval (`same`), and `whole` puts them back. A reply
+// about another version than the one here now (it came late) isn't mixed in: the item is fetched whole.
+// So a reply that was cut short never redraws the text.
+const known = () => `tab=${tab}&have=${item.version ?? ""}`;
+async function whole(v) {
+  if (!v.same) return v;
+  const { same, ...rest } = v;
+  if (item?.id === v.id && item.version === v.version) return { ...item, ...rest };
+  return api("GET", `items/${enc(v.id)}?have=`);
 }
 
 // The server's state of the active item. Only a new revision, a round going or coming back, or an
@@ -682,7 +696,7 @@ function receive(v, force) {
 function reveal() {
   const last = latest(), segs = segsFor(last.n);
   viewN = last.n;
-  const mark = () => api("POST", `items/${enc(item.id)}/seen`, { revision: last.n }).then((v) => { if (item?.id === v.id) { item.unseen = v.unseen; item.seen = v.seen; renderItems(); } }, () => {});
+  const mark = () => api("POST", `items/${enc(item.id)}/seen?${known()}`, { revision: last.n }).then((v) => { if (item?.id === v.id) { item.unseen = v.unseen; item.seen = v.seen; renderItems(); } }, () => {});
   if (!segs) { item.unseen = false; mark(); return refresh(); }
   closePop(); clearFocus();
   playing = () => {};
@@ -791,7 +805,7 @@ async function restore(n) {
   const lose = ownEdits().length || draftNotes().some((x) => x.kind === "chip");
   if (lose && !confirm(`Bring revision ${n} back? Your unsent edits and comments at a spot go; comments on words and notes stay.`)) return;
   await save();
-  try { receive(await api("POST", `items/${enc(item.id)}/restore`, { revision: n }), true); viewN = latest().n; refresh(); toast(`Revision ${n} is the live text again`); }
+  try { receive(await api("POST", `items/${enc(item.id)}/restore?have=`, { revision: n }), true); viewN = latest().n; refresh(); toast(`Revision ${n} is the live text again`); }
   catch (err) { toast(err.message); }
 }
 function replay() {
@@ -949,9 +963,9 @@ async function act(what) {
     if (what === "hold") { held = !held; if (!held) item.status.draft.due = new Date(Date.now() + item.idleSeconds * 1000).toISOString(); touch(); toast(held ? "Held: it won't send on its own" : "It sends once you pause"); return; }
     if (what === "skip") return playing && playing();
     if (what === "latest") return showRev(latest().n);
-    if (what === "takeback") { await save(); receive(await api("DELETE", `items/${enc(item.id)}/round`), true); return toast("Taken back. Your markup is a draft again, held"); }
-    if (what === "approve") { await save(); receive(await api("POST", `items/${enc(item.id)}/approve`), true); return toast("Approved. The agent takes it from here"); }
-    if (what === "reopen") { receive(await api("DELETE", `items/${enc(item.id)}/approve`), true); return toast("Reopened"); }
+    if (what === "takeback") { await save(); receive(await api("DELETE", `items/${enc(item.id)}/round?have=`), true); return toast("Taken back. Your markup is a draft again, held"); }
+    if (what === "approve") { await save(); receive(await api("POST", `items/${enc(item.id)}/approve?have=`), true); return toast("Approved. The agent takes it from here"); }
+    if (what === "reopen") { receive(await api("DELETE", `items/${enc(item.id)}/approve?have=`), true); return toast("Reopened"); }
   } catch (err) { toast(err.message); }
 }
 async function sendNow() {
@@ -959,7 +973,7 @@ async function sendNow() {
   if (!drafts()) return toast("Nothing to send");
   await save();
   if (dirty) return;
-  try { receive(await api("POST", `items/${enc(item.id)}/send`), true); } catch (err) { toast(err.message); }
+  try { receive(await api("POST", `items/${enc(item.id)}/send?have=`), true); } catch (err) { toast(err.message); }
 }
 setInterval(() => {
   if (!item) return;
@@ -972,16 +986,24 @@ setInterval(() => {
 async function loadList() {
   try { list = await api("GET", "items"); } catch (err) { return toast(err.message); }
   const want = new URLSearchParams(location.search).get("item");
-  if (!item && list.length) await select(list.find((o) => o.id === want)?.id ?? list[0].id);
+  if (!item && !loading && list.length) await select(list.find((o) => o.id === want)?.id ?? list[0].id);
   else refresh(true);
 }
 async function select(id) {
   if (item?.id === id) return;
+  const mine = loading = {}; // the last one chosen wins, however long each takes to load
   await save();
   if (playing) playing();
   closePop(); hideBubble(); clearFocus();
   feed = false;
-  try { item = null; receive(await api("GET", `items/${enc(id)}`)); } catch (err) { return toast(err.message); }
+  if (mine !== loading) return;
+  try {
+    item = null;
+    const v = await api("GET", `items/${enc(id)}?have=`);
+    if (mine !== loading) return;
+    receive(v);
+  } catch (err) { return toast(err.message); }
+  finally { if (mine === loading) loading = null; }
   history.replaceState(null, "", `?item=${enc(id)}`);
   window.scrollTo({ top: 0 });
   follow();
@@ -991,7 +1013,7 @@ async function follow() {
   const token = ++pollToken;
   while (token === pollToken && item) {
     try {
-      const v = await api("GET", `items/${enc(item.id)}?wait=25&since=${enc(item.updated)}`);
+      const v = await whole(await api("GET", `items/${enc(item.id)}?wait=25&since=${enc(item.updated)}&${known()}`));
       if (token !== pollToken || v.id !== item?.id) return;
       if (v.updated !== item.updated) receive(v);
       else { item.status = v.status; renderDock(); }
@@ -1003,7 +1025,7 @@ async function follow() {
 }
 setInterval(() => {
   if (document.hidden) return;
-  api("GET", "items").then((l) => { list = l; if (!item && l.length) select(l[0].id); else refresh(true); }, () => {});
+  api("GET", "items").then((l) => { list = l; if (loading) return; if (!item && l.length) select(l[0].id); else refresh(true); }, () => {});
 }, 8000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && item?.unseen && !playing) reveal(); });
 
