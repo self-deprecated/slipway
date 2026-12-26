@@ -342,6 +342,13 @@ function parseDuration(text: string, flag = "--ttl"): number {
   return Number(match[1]) * { s: 1, m: 60, h: 3600, d: 86_400 }[match[2] as "s" | "m" | "h" | "d"];
 }
 
+// On stderr, so what scripts read from stdout stays the same. Older servers don't send `finishing`.
+function noteFinishing({ finishing }: { finishing?: { release: string; requests: number } }) {
+  if (!finishing) return;
+  const requests = `${finishing.requests} open request${finishing.requests === 1 ? "" : "s"}`;
+  console.error(`the previous release (${finishing.release}) is finishing ${requests}; until then it can still write to DATA_DIR`);
+}
+
 const appRoute = (name: string) => `/api/apps/${encodeURIComponent(name)}`;
 
 async function findApp(name: string) {
@@ -724,6 +731,7 @@ async function main() {
       }
       const expires = result.expiresAt ? ` (expires in ${until(result.expiresAt)})` : "";
       console.log(values.json ? JSON.stringify(result, null, 2) : `deployed ${result.name} (${result.kind}) → ${result.url}${expires}`);
+      if (!values.json) noteFinishing(result);
       break;
     }
     case "pin": {
@@ -839,6 +847,7 @@ async function main() {
       if (values["with-data"]) query.set("data", "1");
       const result = JSON.parse(await api("POST", `/api/apps/${encodeURIComponent(name)}/rollback?${query}`));
       console.log(values.json ? JSON.stringify(result, null, 2) : `${name} → ${result.release} (was ${result.previous})`);
+      if (!values.json) noteFinishing(result);
       break;
     }
     case "env": {
