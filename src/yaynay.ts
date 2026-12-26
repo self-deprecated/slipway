@@ -1,16 +1,18 @@
+import { MEDIA_RE, isVideo } from "./media.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { createWriteStream, statSync, type Stats as FileStat } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { checkThread } from "./agents.ts";
 import { config } from "./config.ts";
 import { HttpError } from "./errors.ts";
 
 // Yay/Nay: agents put small steering questions in front of the owner (a pitch, a few images, a
 // short clip, a page, a question with options), who answers each with a swipe on the phone. Each
-// verdict is saved at once; the server then sends one summary per batch into the agent's T3 thread
-// (`t3 thread send`), or the agent waits for the batch (`slipway yaynay wait`).
+// verdict is saved at once; the server then sends one summary per batch into the agent's session,
+// or the agent waits for the batch (`slipway yaynay wait`).
 //
 // Kept per batch in yaynay/<batch>/batch.json, its media beside it in media/ (content-addressed).
 // Callers serialise changes to one batch.
@@ -27,6 +29,7 @@ export type Verdict = {
   note?: string;
   at: string;
   by: string;
+  reviewId?: string; // Keep a standalone send separate from later answers, including after restart.
   queuedRunId?: string; // T3 already accepted this summary. Only its promotion may be retried.
   flushed?: string; // when it reached the agent: in its thread, or read with `slipway yaynay wait`
 };
@@ -55,7 +58,7 @@ export type Card = {
   path?: string; // optional path inside that app
   options?: CardOption[];
   reasons?: string[]; // optional custom nay reason chips
-  thread?: string; // the T3 thread the verdict goes to
+  thread?: string; // the session the verdict goes to
   created: string;
   verdict?: Verdict;
 };
@@ -68,9 +71,7 @@ export type Batch = {
 };
 
 const BATCH_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-// T3 thread ids: UUIDs, or "mcp:launch:<hex>" for threads an agent launched. Never starting with "-" (an option).
-export const THREAD_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{3,150}$/;
-export const MEDIA_RE = /^[0-9a-f]{16}\.(jpg|png|gif|webp|mp4|mov)$/;
+export { MEDIA_RE, isVideo } from "./media.ts";
 const CARD_RE = /^[0-9a-f]{8}$/;
 const MAX_CARDS = 200; // per batch
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -84,7 +85,6 @@ export const MEDIA_TYPES: Record<string, string> = {
   ".mp4": "video/mp4",
   ".mov": "video/quicktime",
 };
-export const isVideo = (file: string) => /\.(mp4|mov)$/.test(file);
 
 export const root = () => path.join(config.home, "yaynay");
 const batchDir = (batch: string) => path.join(root(), batch);
@@ -98,15 +98,17 @@ export function checkBatch(batch: unknown): string {
   return batch;
 }
 
-export function checkThread(thread: unknown): string | undefined {
-  if (thread === undefined || thread === null || thread === "") return undefined;
-  if (typeof thread !== "string" || !THREAD_RE.test(thread)) throw new HttpError(400, `thread "${String(thread).slice(0, 40)}" is not a T3 thread id`);
-  return thread;
-}
-
 export async function readBatch(batch: string): Promise<Batch | null> {
   const text = await readFile(batchFile(batch), "utf8").catch(() => null);
   return text ? JSON.parse(text) : null;
+}
+
+function statOf(file: string) {
+  try {
+    return statSync(file, { throwIfNoEntry: false });
+  } catch {
+    return undefined; // unreadable, as in readBatch
+  }
 }
 
 async function writeBatch(b: Batch) {
@@ -117,10 +119,36 @@ async function writeBatch(b: Batch) {
   await rename(tmp, batchFile(b.batch));
 }
 
-/** Every batch with cards, newest first. */
+// Batches as listBatches last read them, by file, so a poll parses only what changed. The file's stat decides, not
+// the writer: a failed write, or a backup restored under a running server, needs nothing here. ctime, as restoring
+// a file can bring back its old mtime; the inode, as moving a directory into place keeps its files' ctime.
+type Read = { name: string; file: string; stat: FileStat; batch: Batch | null };
+let lastRead = new Map<string, Read>();
+
+/** Every batch with cards, newest first. Shared between callers, so read-only: changes start from readBatch's own copy. */
 export async function listBatches(): Promise<Batch[]> {
-  const names = (await readdir(root()).catch(() => [])).filter((n) => BATCH_RE.test(n));
-  const batches = (await Promise.all(names.map(readBatch))).filter((b): b is Batch => !!b?.cards.length);
+  const dir = root();
+  const names = (await readdir(dir).catch(() => [])).filter((n) => BATCH_RE.test(n));
+  const reads: Read[] = [];
+  let pause = performance.now() + 5;
+  for (const name of names) {
+    // Sync, as async stats cost several times the CPU; other requests get a turn every 5 ms, should the disk be slow.
+    if (performance.now() > pause) {
+      await new Promise((resolve) => setImmediate(resolve));
+      pause = performance.now() + 5;
+    }
+    const file = `${dir}/${name}/batch.json`; // batchFile's path.join adds up over many batches
+    const stat = statOf(file);
+    if (!stat) continue;
+    const last = lastRead.get(file);
+    const same = last && last.stat.ino === stat.ino && last.stat.ctimeMs === stat.ctimeMs && last.stat.size === stat.size;
+    reads.push(same ? last : { name, file, stat, batch: null });
+  }
+  // Read after their stat, so a write in between shows as a change next time.
+  await Promise.all(reads.filter((r) => !r.batch).map(async (r) => void (r.batch = await readBatch(r.name))));
+  // One that couldn't be read isn't kept, so it is tried again next time.
+  lastRead = new Map(reads.filter((r) => r.batch).map((r) => [r.file, r]));
+  const batches = reads.map((r) => r.batch).filter((b): b is Batch => !!b?.cards.length);
   return batches.sort((a, b) => b.created.localeCompare(a.created));
 }
 
@@ -403,26 +431,34 @@ export async function markSent(batch: string): Promise<Batch> {
 
 /** Keep a queued summary separate from later answers for the same thread. */
 export function unflushed(b: Batch) {
-  const groups = Map.groupBy(undelivered(b).filter((c) => c.thread), (c) => JSON.stringify([c.thread, c.verdict!.queuedRunId]));
+  const groups = Map.groupBy(undelivered(b).filter((c) => c.thread), (c) => JSON.stringify([c.thread, c.verdict!.queuedRunId, c.verdict!.reviewId]));
   return Array.from(groups.values(), (cards) => ({ thread: cards[0].thread!, queuedRunId: cards[0].verdict!.queuedRunId, cards }));
 }
 
+/** Reserve an immutable group before a native send. Later answers get a new operation key. */
+export async function reserveReview(batch: string, cards: Card[]) {
+  const reviewId = cards[0].verdict!.reviewId ?? randomBytes(16).toString("hex");
+  const current = await recordDelivery(batch, cards, { reviewId });
+  return { reviewId, cards: current };
+}
+
 export const markQueued = (batch: string, sent: Card[], queuedRunId: string) => recordDelivery(batch, sent, { queuedRunId });
-export const markFlushed = (batch: string, sent: Card[]) => recordDelivery(batch, sent, { flushed: new Date().toISOString(), queuedRunId: undefined });
+export const markFlushed = (batch: string, sent: Card[]) => recordDelivery(batch, sent, { flushed: new Date().toISOString(), queuedRunId: undefined, reviewId: undefined });
 
 /** Only record delivery for answers as they were when sent (same `at`). */
-async function recordDelivery(batch: string, sent: Card[], receipt: Pick<Verdict, "flushed" | "queuedRunId">) {
+async function recordDelivery(batch: string, sent: Card[], receipt: Pick<Verdict, "flushed" | "queuedRunId" | "reviewId">) {
   const b = await readBatch(batch);
-  if (!b) return;
-  let changed = false;
+  if (!b) return [];
+  const changed: Card[] = [];
   for (const c of b.cards) {
     const was = sent.find((s) => s.id === c.id);
     if (was && c.verdict && !c.verdict.flushed && c.verdict.at === was.verdict?.at) {
       Object.assign(c.verdict, receipt);
-      changed = true;
+      changed.push(c);
     }
   }
-  if (changed) await writeBatch(b);
+  if (changed.length) await writeBatch(b);
+  return changed;
 }
 
 // --- reading -----------------------------------------------------------------
@@ -447,13 +483,14 @@ export function verdictLine(c: Card): string {
 }
 
 /** The Markdown an agent gets: the batch, its channels and like rate, then one line per card given. */
-export function summary(b: Batch, cards: Card[]): string {
+export function summary(b: Batch, cards: Card[], standalone = false): string {
   const t = tally(b.cards);
   const answered = b.cards.filter((c) => c.verdict).length;
   const channels = [...new Set(b.cards.map((c) => c.channel))].join(", ");
   const state = finished(b) ? "finished" : `${answered}/${b.cards.length} answered`;
   return [
-    `**Yay/Nay: ${b.batch}** · ${channels} · like rate ${pct(t.yay, t.nay)} (${t.yay} yay, ${t.nay} nay) · ${state}`,
+    // A native retry must keep its message even when other cards have since been answered.
+    standalone ? `**Yay/Nay: ${b.batch}**` : `**Yay/Nay: ${b.batch}** · ${channels} · like rate ${pct(t.yay, t.nay)} (${t.yay} yay, ${t.nay} nay) · ${state}`,
     "",
     ...cards.map(verdictLine),
     "",

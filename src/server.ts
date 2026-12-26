@@ -13,10 +13,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { ClerkVerifier } from "./clerk.ts";
 import { config } from "./config.ts";
 import { HttpError } from "./errors.ts";
+import { fileEtag, forgetHashes, hashLargeFiles, isFinal, type LargeHashes, lastModified, matchesEtag, sameDirectories } from "./etag.ts";
 import {
   addNote,
+  countNotes,
   deleteNote,
   editNote,
+  forgetCounts,
   imageFile,
   inState,
   dropDrafts,
@@ -32,6 +35,7 @@ import { type Access, isOwner, mayView, PROXY_HEADER, type Viewer, viewerOf } fr
 import { addPerson, newCode, readPeople, redeem, removePerson } from "./people.ts";
 import { addDevice, type Notification, pushAll, removeDevice, removeDevices } from "./push.ts";
 import * as copy from "./copy.ts";
+import { checkThread, nativeAgent, sendReview } from "./agents.ts";
 import { promotePersistent, sendSummary, t3Send } from "./t3.ts";
 import * as yaynay from "./yaynay.ts";
 
@@ -750,6 +754,10 @@ async function deployLocked(name: string, req: http.IncomingMessage, caller: Cal
         await run(npm.cmd, npm.args, { cwd: releaseDir, env: npm.env, timeoutMs: config.npmTimeoutMs });
       }
     }
+    if (!(await readManifest(releaseDir)).start) {
+      const largeHashes = await hashLargeFiles(releaseDir);
+      if (Object.keys(largeHashes).length) await writeFile(metaFile, JSON.stringify({ ...releaseMeta, largeHashes }) + "\n");
+    }
     await claim(caller, name); // checked again under the lock: another token may have just created it
     await snapshotData(name);
     const result = await activate(name, releaseDir);
@@ -794,6 +802,7 @@ async function activate(name: string, releaseDir: string) {
   const tmpLink = path.join(appDir(name), `current.${randomBytes(4).toString("hex")}.tmp`);
   await symlink(path.relative(appDir(name), releaseDir), tmpLink);
   await rename(tmpLink, currentDir(name));
+  forgetHashes(appDir(name), releaseDir);
   if (previous) {
     await drain(previous);
     await stopEntry(previous);
@@ -822,6 +831,8 @@ async function removeApp(name: string) {
   // Notes are written under their own lock; none may land in a directory being removed.
   await feedbackLock(name, () => rm(appDir(name), { recursive: true, force: true }));
   snapshotted.delete(name);
+  forgetCounts(feedbackDir(name));
+  forgetHashes(appDir(name));
   // A request may have lazily started the app while it was being removed.
   await starting.get(name)?.catch(() => {});
   await stop(name);
@@ -1153,6 +1164,15 @@ async function readReleaseMeta(name: string, id: string): Promise<ReleaseMeta> {
   }
 }
 
+// The hashes of a static release's large files, taken when it was deployed.
+async function readLargeHashes(name: string, id: string): Promise<LargeHashes> {
+  try {
+    return JSON.parse(await readFile(releaseMetaFile(name, id), "utf8")).largeHashes ?? {};
+  } catch {
+    return {};
+  }
+}
+
 // Release ids start with their UTC time to the centisecond: 20261011-12425175-<random>.
 const releaseStamp = (ms: number) => new Date(ms).toISOString().replace(/[-:.]/g, "").replace("T", "-").slice(0, 17);
 const releaseTime = (id: string) =>
@@ -1260,28 +1280,33 @@ async function listApps() {
   const dir = path.join(config.home, "apps");
   const names = existsSync(dir) ? (await readdir(dir)).filter((n) => NAME_RE.test(n)).sort() : [];
   const apps = [];
-  for (const name of names) {
-    if (!existsSync(currentDir(name))) continue;
-    const manifest = await readManifest(currentDir(name));
-    const release = path.basename(await realpath(currentDir(name)));
-    const updated = releaseTime(release);
-    apps.push({
-      name,
-      url: appUrl(name),
-      kind: manifest.start ? "process" : "static",
-      status: manifest.start ? appStatus(name) : undefined,
-      access: (await readMeta(name)).access ?? "tailnet",
-      expiresAt: (await readMeta(name)).expiresAt,
-      release: { id: release, ...(await readReleaseMeta(name, release)) },
-      updated,
-    });
-  }
-  return apps;
+  // A few at a time: file reads share four threads with every other request.
+  for (let i = 0; i < names.length; i += 8) apps.push(...(await Promise.all(names.slice(i, i + 8).map(listApp))));
+  return apps.filter((a) => a !== null);
+}
+
+async function listApp(name: string) {
+  const dir = await realpath(currentDir(name)).catch(() => null);
+  if (!dir) return null;
+  const release = path.basename(dir);
+  const [manifest, meta, releaseMeta] = await Promise.all([readManifest(dir), readMeta(name), readReleaseMeta(name, release)]);
+  return {
+    name,
+    url: appUrl(name),
+    kind: manifest.start ? "process" : "static",
+    status: manifest.start ? appStatus(name) : undefined,
+    access: meta.access ?? "tailnet",
+    expiresAt: meta.expiresAt,
+    release: { id: release, ...releaseMeta },
+    updated: releaseTime(release),
+  };
 }
 
 // --- request handling ----------------------------------------------------
 
 async function serveStatic(name: string, req: http.IncomingMessage, res: http.ServerResponse) {
+  // Before finding the release: if another one goes live in between, its files get the older time.
+  const live = await lstat(currentDir(name));
   const root = await realpath(currentDir(name));
   let url: URL;
   let pathname: string;
@@ -1319,40 +1344,59 @@ async function serveStatic(name: string, req: http.IncomingMessage, res: http.Se
     hit = await resolve(path.join(root, "index.html")); // SPA fallback
   }
   if (!hit?.stat.isFile()) return notFound();
-  await sendFile(req, res, hit.file, hit.stat, MIME[path.extname(hit.file).toLowerCase()] ?? "application/octet-stream");
+  const { file, stat: info } = hit;
+  const modified = lastModified(Math.max(live.ctimeMs, info.ctimeMs));
+  const version: Version = {
+    etag: await fileEtag(file, info, () => readLargeHashes(name, path.basename(root))),
+    modified,
+    // Not for fallbacks and symlinks: they can lead to another file without that file changing.
+    datable: async () =>
+      isFinal(modified) && [target, path.join(target, "index.html")].includes(file) && (await sameDirectories(file, root, modified)),
+  };
+  await sendFile(req, res, file, info.size, version, MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream");
 }
+
+// What a file is validated by. `datable`: whether an equal If-Modified-Since proves the same content.
+type Version = { etag: string; modified: Date; datable: () => Promise<boolean> };
+
+// Yay/Nay and Copy media are named by a hash of their content.
+const mediaVersion = (file: string, { size, mtime }: { size: number; mtime: Date }): Version => ({
+  etag: `"${path.parse(file).name}-${size.toString(16)}"`,
+  modified: mtime,
+  datable: async () => true,
+});
 
 // A file with validators and single byte ranges (what video players, iOS Safari's too, need).
 async function sendFile(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   file: string,
-  { size, mtime }: { size: number; mtime: Date },
+  size: number,
+  { etag, modified, datable }: Version,
   contentType: string,
   cacheControl = "no-cache",
 ) {
-  const etag = `W/"${size.toString(16)}-${mtime.getTime().toString(16)}"`;
   const headers: http.OutgoingHttpHeaders = {
     "content-type": contentType,
     "cache-control": cacheControl,
     etag,
-    "last-modified": mtime.toUTCString(),
+    "last-modified": modified.toUTCString(),
     "accept-ranges": "bytes",
   };
-  const since = req.headers["if-modified-since"];
   const match = req.headers["if-none-match"];
-  const fresh = match
-    ? match.split(",").some((tag) => [etag, "*"].includes(tag.trim()))
-    : !!since && Date.parse(since) >= Math.floor(mtime.getTime() / 1000) * 1000;
-  if (fresh) {
+  const since = req.headers["if-modified-since"];
+  // Only the very time that was sent counts: after a rollback, a later one is no proof.
+  const sameTime = !!since && Date.parse(since) === Math.floor(modified.getTime() / 1000) * 1000;
+  if (match !== undefined ? matchesEtag(match, etag) : sameTime && (await datable())) {
     res.writeHead(304, headers);
     return res.end();
   }
 
   let [start, end, status] = [0, size - 1, 200];
-  // If-Range: a range of an older version of the file gets the whole current file instead.
+  // If-Range: a range of an older version of the file gets the whole current file instead. Weak
+  // tags (and dates) do not promise the same bytes, so they get it too.
   const ifRange = req.headers["if-range"];
-  const range = ifRange && ifRange !== etag ? null : /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
+  const range = ifRange && (ifRange !== etag || etag.startsWith("W/")) ? null : /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
   if (range && (range[1] || range[2])) {
     start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
     end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
@@ -1606,12 +1650,12 @@ async function inbox(caller: Caller) {
   const apps = all.filter((_, i) => usable[i]);
   const rows = await Promise.all(
     apps.map(async (app) => {
-      const notes = visibleTo(await readNotes(feedbackDir(app.name)), caller.person);
+      const notes = await countNotes(feedbackDir(app.name), caller.person);
       const seen = caller.person ? (await readSeen(feedbackDir(app.name)))[caller.person] : undefined;
       return {
         ...app,
         unseen: !!caller.person && seen !== app.release.id,
-        notes: { draft: inState(notes, "draft").length, sent: inState(notes, "sent").length },
+        notes,
       };
     }),
   );
@@ -1772,6 +1816,17 @@ function flush(batch: string): Promise<string[]> {
     let error = "";
     for (const { thread, cards, queuedRunId } of yaynay.unflushed(b)) {
       try {
+        const agent = nativeAgent(thread);
+        if (agent) {
+          await withLock(`\0adapter:${agent}`, async () => {
+            const group = await yaynayLock(batch, () => yaynay.reserveReview(batch, cards));
+            if (!group.cards.length) return;
+            await sendReview(thread, yaynay.summary(b, group.cards, true), ["yaynay", batch, group.reviewId]);
+            await yaynayLock(batch, () => yaynay.markFlushed(batch, group.cards));
+            if (!reached.includes(thread)) reached.push(thread);
+          });
+          continue;
+        }
         const runId = queuedRunId ?? (await sendSummary(thread, yaynay.summary(b, cards)));
         if (runId) {
           // Save T3's receipt first. A retry (even after restart) can only move the existing message.
@@ -1868,7 +1923,7 @@ async function handleYaynay(req: http.IncomingMessage, res: http.ServerResponse,
   if (resource === "cards" && !batchName && method === "POST") {
     agentOnly();
     const body = (await readJson(req)) as { thread?: unknown; cards?: unknown };
-    const thread = yaynay.checkThread(body.thread);
+    const thread = checkThread(body.thread);
     if (!Array.isArray(body.cards) || !body.cards.length || body.cards.length > 100) throw new HttpError(400, 'expected {"cards": [...]} with 1-100 cards');
     const checked = body.cards.map((c, i) => {
       try {
@@ -1946,7 +2001,7 @@ async function handleYaynay(req: http.IncomingMessage, res: http.ServerResponse,
     const file = yaynay.mediaFile(batch, id);
     const found = file && (await stat(file).catch(() => null));
     if (!found) throw new HttpError(404, `no media ${id} in batch ${batch}`);
-    return sendFile(req, res, file, found, yaynay.MEDIA_TYPES[path.extname(file)], "private, max-age=86400");
+    return sendFile(req, res, file, found.size, mediaVersion(file, found), yaynay.MEDIA_TYPES[path.extname(file)], "private, max-age=86400");
   }
   if (action === "send" && !id && method === "POST") {
     await yaynayLock(batch, () => yaynay.markSent(batch));
@@ -1973,7 +2028,8 @@ async function handleYaynay(req: http.IncomingMessage, res: http.ServerResponse,
 // it, on the /copy page. Markup goes to the agent's thread once the owner has paused for
 // SLIPWAY_YAYNAY_IDLE_S (20 s) or sends it; a failed send is retried like Yay/Nay's.
 const copyLock = <T>(id: string, fn: () => Promise<T>) => withLock(`\0copy:${id}`, fn);
-// Fires `change:<id>` whenever an item changes, for the page and `slipway copy wait`.
+// Fires `change:<id>` whenever an item changes, for the page and `slipway copy wait`; a page's own
+// save says which page made it (`tab`) and the item's `updated` after it.
 const copyEvents = new EventEmitter().setMaxListeners(0);
 const copyTimers = new Map<string, { timer: NodeJS.Timeout; due: number }>();
 const copyFailures = new Map<string, { count: number; error: string; retry: number }>();
@@ -2012,7 +2068,17 @@ function copyTick(id: string): Promise<copy.Item | null> {
     let error = "";
     for (const message of item.thread ? item.outbox : []) {
       try {
-        await t3Send(item.thread!, message.text);
+        const agent = nativeAgent(item.thread!);
+        if (agent) {
+          const sent = await withLock(`\0adapter:${agent}`, async () => {
+            // A wait, revision or take-back can retire this round while another send is running.
+            const fresh = await copy.readItem(id);
+            if (fresh?.thread !== item.thread || !fresh?.outbox.some((m) => m.at === message.at && m.kind === message.kind)) return false;
+            await sendReview(item.thread!, message.text, ["copy", id, message.kind, message.at]);
+            return true;
+          });
+          if (!sent) continue;
+        } else await t3Send(item.thread!, message.text);
         await copyLock(id, async () => {
           const it = await copy.readItem(id);
           if (!it) return;
@@ -2057,6 +2123,21 @@ function copyStatus(item: copy.Item) {
 
 const copyView = (item: copy.Item) => ({ ...copy.view(item), status: copyStatus(item), idleSeconds: config.yaynayIdleSeconds });
 
+// The item for a caller that says what it already has (?have=<version>, empty at first): the whole
+// item with its `version`, or, while that version still holds, only what the version doesn't cover
+// (`same`). The version is a hash of the content itself, so a restore, a round taken back or an item
+// made anew under the same id can't pass for what the caller has. `draftKnown`: the caller has this
+// draft too, so it's left out. Without ?have= (the CLI, agents, the app) the reply is always whole.
+function copyReply(item: copy.Item, url: URL, draftKnown: boolean) {
+  const whole = copyView(item);
+  const have = url.searchParams.get("have");
+  if (have === null) return whole;
+  const { updated, seen, unseen, draft, status, idleSeconds, ...rest } = whole;
+  const version = sha256(JSON.stringify(rest)).toString("hex");
+  if (have !== version) return { ...whole, version };
+  return { id: item.id, version, same: true, updated, seen, unseen, status, idleSeconds, ...(draftKnown ? {} : { draft: draft ?? null }) };
+}
+
 // When an agent starts copy or answers a round: a push to the app (opening it on the Copy tab) and
 // one note to SLIPWAY_NOTIFY_URL, opening the page.
 function notifyCopy(item: copy.Item) {
@@ -2083,11 +2164,12 @@ async function handleCopy(req: http.IncomingMessage, res: http.ServerResponse, a
     if (asker.agent) throw new HttpError(403, "only the owner marks up and approves copy");
   };
   // A change under the item's lock, then the page and waiting agents hear of it and the timers follow.
-  const change = async (fn: () => Promise<copy.Item>) => {
+  // `saved`: the change is the caller's own draft, which it has.
+  const change = async (fn: () => Promise<copy.Item>, saved = false) => {
     const item = await copyLock(id, fn);
-    copyEvents.emit(`change:${id}`);
+    copyEvents.emit(`change:${id}`, saved && { tab: url.searchParams.get("tab"), updated: item.updated });
     scheduleCopy(item);
-    return json(res, 200, copyView(item));
+    return json(res, 200, copyReply(item, url, saved));
   };
   if (resource !== "items") return json(res, 404, { error: "not found" });
   if (!idName) {
@@ -2106,21 +2188,24 @@ async function handleCopy(req: http.IncomingMessage, res: http.ServerResponse, a
   const id = copy.checkId(idName);
   if (!action && method === "GET") {
     // ?wait=<seconds> (at most 300): for an agent, until something waits for it (a round, an
-    // approval); for the page, until the item changes from `since` (its `updated`).
+    // approval); for the page, until the item changes from `since` (its `updated`). With ?tab=, the
+    // page's own saves don't end the wait: their replies told it already.
     const wait = Math.min(Math.max(Number(url.searchParams.get("wait")) || 0, 0), 300);
-    const since = url.searchParams.get("since");
+    let since = url.searchParams.get("since");
+    const tab = url.searchParams.get("tab");
     const stop = new AbortController();
     res.on("close", () => stop.abort());
     const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(wait * 1000)]);
     let item: copy.Item | null;
     try {
       for (;;) {
-        const changed = wait ? once(copyEvents, `change:${id}`, { signal }).catch(() => {}) : undefined;
+        const changed = wait ? once(copyEvents, `change:${id}`, { signal }).catch(() => []) : undefined;
         item = await copy.readItem(id);
         const ready = !item || (asker.agent ? item.outbox.length > 0 : since !== item.updated);
         if (!changed || ready || signal.aborted) break;
-        await changed;
-        if (!asker.agent) {
+        const [saved] = await changed;
+        if (tab && saved?.tab === tab) since = saved.updated; // anything newer still ends the wait
+        else if (!asker.agent) {
           item = await copy.readItem(id);
           break;
         }
@@ -2144,7 +2229,7 @@ async function handleCopy(req: http.IncomingMessage, res: http.ServerResponse, a
       scheduleCopy(item);
       if (read.length) return json(res, 200, { ...copyView(item), message: read.map((m) => m.text).join("\n\n---\n\n"), read: true });
     }
-    return json(res, 200, copyView(item));
+    return json(res, 200, copyReply(item, url, since === item.updated));
   }
   if (!action && method === "DELETE") {
     agentOnly();
@@ -2164,7 +2249,7 @@ async function handleCopy(req: http.IncomingMessage, res: http.ServerResponse, a
     const found = copy.mediaFile(id, file);
     const info = found && (await stat(found).catch(() => null));
     if (!info) throw new HttpError(404, `no media ${file} in copy ${id}`);
-    return sendFile(req, res, found, info, yaynay.MEDIA_TYPES[path.extname(found)], "private, max-age=86400");
+    return sendFile(req, res, found, info.size, mediaVersion(found, info), yaynay.MEDIA_TYPES[path.extname(found)], "private, max-age=86400");
   }
   if (action === "revisions" && method === "POST") {
     agentOnly();
@@ -2177,7 +2262,7 @@ async function handleCopy(req: http.IncomingMessage, res: http.ServerResponse, a
   if (action === "draft" && method === "PUT") {
     ownerOnly();
     const body = await readJson(req);
-    return change(() => copy.saveDraft(id, body));
+    return change(() => copy.saveDraft(id, body), true);
   }
   if (action === "send" && method === "POST") {
     ownerOnly();
@@ -2191,7 +2276,7 @@ async function handleCopy(req: http.IncomingMessage, res: http.ServerResponse, a
     });
     copyEvents.emit(`change:${id}`);
     copyTick(id).catch((err) => console.error(`copy ${id}:`, err));
-    return json(res, 200, copyView(sent));
+    return json(res, 200, copyReply(sent, url, false));
   }
   if (action === "round" && method === "DELETE") {
     ownerOnly();

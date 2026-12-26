@@ -69,7 +69,11 @@ test("access can be limited to owners or named people", async () => {
 
   await s.slipway("access", "private", "owners");
   assert.equal((await s.get("private.localhost", "/", bob)).status, 403);
-  assert.equal((await s.get("private.localhost", "/", alice)).body, "hidden");
+  const shown = await s.get("private.localhost", "/", alice);
+  assert.equal(shown.body, "hidden");
+  for (const tag of [shown.headers.etag!, "*"]) {
+    assert.equal((await s.get("private.localhost", "/", { ...bob, "if-none-match": tag })).status, 403, "checked before any 304");
+  }
   assert.equal((await s.get("private.localhost", "/")).status, 403, "unknown viewer");
 
   await s.slipway("access", "private", "bob@github");

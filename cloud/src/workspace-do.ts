@@ -1,7 +1,9 @@
+import * as copy from "../../src/copy-model.ts";
 import { DurableObject } from "cloudflare:workers";
 import { base64Decode, randomBase64Url, randomHex, sealPush, sha256Hex } from "./crypto";
 import {
   BATCH_RE,
+  BLOB_GRACE_MS,
   CARD_RE,
   type Card,
   type CardOption,
@@ -19,6 +21,7 @@ import {
   MAX_IMAGE_BYTES,
   MAX_NOTE_IMAGE_BYTES,
   MAX_OPEN_NOTES,
+  MAX_R2_DELETE,
   MAX_VIDEO_BYTES,
   MAX_VIDEO_SECONDS,
   MAX_WORKSPACE_BYTES,
@@ -28,6 +31,7 @@ import {
   type Note,
   NOTE_ID_RE,
   previewHost,
+  R2_DELETE_MS,
   type ReleaseMeta,
   SHA256_RE,
   STAGES,
@@ -38,6 +42,24 @@ import {
   YAYNAY_IDLE_MS,
   YAYNAY_MEDIA_TTL_MS,
 } from "./types";
+
+// Fields of stored cards and verdicts. SQLite uses an index on one only for a query with the very same expression.
+// json_valid: a malformed row must not fail an insert or the building of an index.
+const jsonField = (column: string, path: string) => `iif(json_valid(${column}), ${column} ${path}, NULL)`;
+const ANSWERED_AT = jsonField("verdict_json", "->> '$.at'");
+const FLUSHED_AT = jsonField("verdict_json", "->> '$.flushed'");
+const VERDICT = jsonField("verdict_json", "->> '$.verdict'");
+const CHANNEL = jsonField("card_json", "-> '$.channel'"); // as JSON: a name cut inside an emoji is not valid text
+
+/**
+ * What keeps the app's Yay/Nay calls fast in a large workspace. The calls are right without them, only slower.
+ * An index is built once per workspace: to change one, give it a new name.
+ */
+const CARD_INDEXES = [
+  `idx_cards_answered ON yaynay_cards(${ANSWERED_AT}) WHERE verdict_json IS NOT NULL`,
+  `idx_cards_flushed ON yaynay_cards(${FLUSHED_AT}) WHERE ${FLUSHED_AT} IS NOT NULL`,
+  `idx_cards_verdict ON yaynay_cards(${VERDICT}, ${CHANNEL})`, // no verdict: a waiting card
+];
 
 const isVideo = (file: string) => /\.(mp4|mov)$/.test(file);
 
@@ -115,8 +137,13 @@ type Waiter = { resolve: () => void; timer: ReturnType<typeof setTimeout> };
 
 export class WorkspaceDO extends DurableObject<Env> {
   private sql: SqlStorage;
+  private uploads = new Set<{ sha256: string }>();
+  private cleanup: Promise<unknown> = Promise.resolve(); // the last gcBlobs
+  private r2Delete?: Promise<unknown>; // the one gcBlobs is waiting for
   private noteWaiters = new Map<string, Set<Waiter>>();
+  private copyWaiters = new Map<string, Set<Waiter>>();
   private batchWaiters = new Map<string, Set<Waiter>>();
+  private cardIndexesStarted = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -197,6 +224,19 @@ export class WorkspaceDO extends DurableObject<Env> {
         size INTEGER NOT NULL,
         PRIMARY KEY (batch, file)
       );
+      CREATE TABLE IF NOT EXISTS copy_items (
+        id TEXT PRIMARY KEY, created TEXT NOT NULL, overview TEXT NOT NULL, due INTEGER, item TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_copy_due ON copy_items(due);
+      CREATE TABLE IF NOT EXISTS copy_media (
+        batch TEXT NOT NULL, file TEXT NOT NULL, content_type TEXT NOT NULL, size INTEGER NOT NULL,
+        PRIMARY KEY (batch, file)
+      );
+      CREATE TABLE IF NOT EXISTS review_routes (
+        route TEXT PRIMARY KEY, token TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
+        pending INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_pending ON review_routes(token, pending);
       CREATE TABLE IF NOT EXISTS devices (
         push_id TEXT PRIMARY KEY,
         key_b64 TEXT NOT NULL,
@@ -257,8 +297,9 @@ export class WorkspaceDO extends DurableObject<Env> {
   }
 
   private async ensureSeeded(wsId: string, wsSlug: string) {
-    this.setMeta("workspaceId", wsId);
-    this.setMeta("slug", wsSlug);
+    // Runs on every API request: write only what changed.
+    if (this.getMeta("workspaceId") !== wsId) this.setMeta("workspaceId", wsId);
+    if (this.getMeta("slug") !== wsSlug) this.setMeta("slug", wsSlug);
     if (this.getMeta("seeded")) return;
     this.setMeta("seeded", "1");
     // Seed a welcome static preview + a sample comparison Yay/Nay card so first sign-in & App Review have live content.
@@ -334,15 +375,20 @@ export class WorkspaceDO extends DurableObject<Env> {
   }
 
   private scheduleNextAlarm() {
-    // Schedule an hourly maintenance alarm if anything has an expiry or finished batch.
-    const next = Date.now() + 3600_000;
-    this.ctx.storage.setAlarm(next).catch(() => {});
+    // A maintenance sweep must never postpone a draft that's about to be sent.
+    const due = this.sql.exec<{ due: number | null }>("SELECT MIN(due) AS due FROM copy_items").one().due;
+    const next = Math.min(due ?? Infinity, Date.now() + 3600_000);
+    this.ctx.waitUntil(this.ctx.storage.setAlarm(next));
   }
 
   async alarm() {
     const wsId = this.getMeta("workspaceId");
     if (!wsId) return;
     const now = Date.now();
+    for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM copy_items WHERE due <= ?", now).toArray()) {
+      const item = this.readCopy(id);
+      if (copy.takeDraft(item)) this.writeCopy(item);
+    }
     // 1. Sweep expired apps.
     const expiredApps = this.sql
       .exec<{ name: string }>("SELECT name FROM apps WHERE expires_at IS NOT NULL AND expires_at <= ?", now)
@@ -362,7 +408,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       .toArray();
     for (const { batch } of oldMedia) {
       const files = this.sql.exec<{ file: string }>("SELECT file FROM yaynay_media WHERE batch = ?", batch).toArray();
-      if (files.length) await this.env.BLOBS.delete(files.map((f) => this.yaynayMediaKey(wsId, batch, f.file)));
+      await this.deleteObjects(files.map((f) => this.yaynayMediaKey(wsId, batch, f.file)));
       this.sql.exec("DELETE FROM yaynay_media WHERE batch = ?", batch);
       this.sql.exec("UPDATE yaynay_batches SET media_purged = 1 WHERE batch = ?", batch);
     }
@@ -375,11 +421,12 @@ export class WorkspaceDO extends DurableObject<Env> {
     for (const { batch } of oldBatches) {
       await this.removeBatchInternal(wsId, batch);
     }
+    // One scan for every app removed above. Always run it: an interrupted sweep is retried with those apps already gone.
     await this.gcBlobs(wsId);
     // Reschedule if anything still has an expiration.
     const remaining = this.sql
       .exec<{ c: number }>(
-        "SELECT (SELECT COUNT(*) FROM apps WHERE expires_at IS NOT NULL) + (SELECT COUNT(*) FROM yaynay_batches WHERE finished_at IS NOT NULL) AS c",
+        "SELECT (SELECT COUNT(*) FROM apps WHERE expires_at IS NOT NULL) + (SELECT COUNT(*) FROM yaynay_batches WHERE finished_at IS NOT NULL) + (SELECT COUNT(*) FROM copy_items WHERE due IS NOT NULL) AS c",
       )
       .toArray()[0]?.c;
     if (remaining && remaining > 0) this.scheduleNextAlarm();
@@ -440,23 +487,99 @@ export class WorkspaceDO extends DurableObject<Env> {
     ws.close();
   }
 
-  private async gcBlobs(wsId: string) {
-    const unused = this.sql
-      .exec<{ sha256: string }>(
-        "SELECT b.sha256 FROM blobs b LEFT JOIN release_files rf ON rf.sha256 = b.sha256 WHERE rf.sha256 IS NULL AND b.created_at < ?",
-        Date.now() - 10 * 60_000, // keep fresh in-flight uploads for 10 min
-      )
-      .toArray();
-    if (!unused.length) return;
-    await this.env.BLOBS.delete(unused.map((u) => this.blobKey(wsId, u.sha256)));
-    for (const u of unused) this.sql.exec("DELETE FROM blobs WHERE sha256 = ?", u.sha256);
+  private async deleteObjects(keys: string[]) {
+    for (let i = 0; i < keys.length; i += MAX_R2_DELETE) await this.env.BLOBS.delete(keys.slice(i, i + MAX_R2_DELETE));
   }
 
+  /** Delete stored files that no release uses. Call it after removing releases or apps. One runs at a time. */
+  private gcBlobs(wsId: string): Promise<void> {
+    const run = this.cleanup.then(() => this.removeUnusedBlobs(wsId));
+    this.cleanup = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * A row in `blobs` promises that R2 has the file and that nothing is deleting it: deploys rely on that. So the rows go
+   * first, in one step with saving the list of files being deleted. The next cleanup finishes a list left by a failure.
+   */
+  private async removeUnusedBlobs(wsId: string) {
+    for (;;) {
+      const list = this.deletingBlobs();
+      for (const sha of Object.keys(list)) if (this.hasBlob(sha)) delete list[sha]; // uploaded again since
+      const uploading = new Set([...this.uploads].map((u) => u.sha256));
+      let group = Object.keys(list).filter((sha) => !uploading.has(sha)).slice(0, MAX_R2_DELETE);
+      let more = group.length > 0;
+      if (!more) {
+        const unused = this.sql
+          .exec<{ sha256: string }>(
+            "SELECT b.sha256 FROM blobs b LEFT JOIN release_files rf ON rf.sha256 = b.sha256 WHERE rf.sha256 IS NULL AND b.created_at < ? LIMIT ?",
+            Date.now() - BLOB_GRACE_MS, // keep fresh in-flight uploads
+            MAX_R2_DELETE,
+          )
+          .toArray();
+        more = unused.length === MAX_R2_DELETE;
+        group = unused.map((u) => u.sha256).filter((sha) => !uploading.has(sha));
+        for (const sha of group) this.sql.exec("DELETE FROM blobs WHERE sha256 = ?", sha);
+      }
+      for (const sha of group) list[sha] = Date.now();
+      this.saveDeleting(list); // on disk before R2 is called: Durable Objects hold calls back until then
+      if (!group.length) return;
+      this.r2Delete = settleWithin(R2_DELETE_MS, this.env.BLOBS.delete(group.map((sha) => this.blobKey(wsId, sha))));
+      try {
+        await this.r2Delete;
+      } finally {
+        this.r2Delete = undefined;
+      }
+      for (const sha of group) delete list[sha];
+      this.saveDeleting(list);
+      if (!more) return;
+    }
+  }
+
+  /** Files whose R2 delete has not been confirmed, and when it was sent. */
+  private deletingBlobs(): Record<string, number> {
+    return JSON.parse(this.getMeta("deleting") ?? "{}");
+  }
+
+  private saveDeleting(list: Record<string, number>) {
+    if (Object.keys(list).length) this.setMeta("deleting", JSON.stringify(list));
+    else if (this.getMeta("deleting")) this.sql.exec("DELETE FROM meta WHERE k = 'deleting'");
+  }
+
+  private hasBlob(sha: string) {
+    return this.sql.exec("SELECT 1 FROM blobs WHERE sha256 = ?", sha).toArray().length > 0;
+  }
+
+  /** Whether a file is stored. One that no lasting app uses is then kept as if just uploaded: a deploy is about to use it. */
+  private holdBlob(sha: string) {
+    if (!this.hasBlob(sha)) return false;
+    const now = Date.now();
+    this.sql.exec(
+      `UPDATE blobs SET created_at = ? WHERE sha256 = ? AND NOT EXISTS (
+         SELECT 1 FROM release_files f JOIN apps a ON a.name = f.app
+         WHERE f.sha256 = blobs.sha256 AND (a.expires_at IS NULL OR a.expires_at > ?))`,
+      now,
+      sha,
+      now + BLOB_GRACE_MS,
+    );
+    return true;
+  }
+
+  /** Wait until no R2 delete that was already sent can remove this file. */
+  private async blobDeleted(sha: string) {
+    for (;;) {
+      const left = (this.deletingBlobs()[sha] ?? 0) + R2_DELETE_MS - Date.now();
+      if (left <= 0) return;
+      await settleWithin(left, this.r2Delete ?? new Promise(() => {})).catch(() => {});
+    }
+  }
+
+  /** Leaves the app's stored files behind: call gcBlobs afterwards. */
   private async deleteAppInternal(wsId: string, name: string) {
     const noteImgs = this.sql
       .exec<{ id: string }>("SELECT id FROM feedback_notes WHERE app = ? AND has_image = 1", name)
       .toArray();
-    if (noteImgs.length) await this.env.BLOBS.delete(noteImgs.map((n) => this.noteImageKey(wsId, name, n.id)));
+    await this.deleteObjects(noteImgs.map((n) => this.noteImageKey(wsId, name, n.id)));
     this.sql.exec("DELETE FROM feedback_notes WHERE app = ?", name);
     this.sql.exec("DELETE FROM seen WHERE app = ?", name);
     this.sql.exec("DELETE FROM release_files WHERE app = ?", name);
@@ -464,15 +587,15 @@ export class WorkspaceDO extends DurableObject<Env> {
     this.sql.exec("DELETE FROM tickets WHERE app = ?", name);
     this.sql.exec("DELETE FROM shares WHERE app = ?", name);
     this.sql.exec("DELETE FROM apps WHERE name = ?", name);
-    await this.gcBlobs(wsId);
   }
 
   private async removeBatchInternal(wsId: string, batch: string) {
     const files = this.sql.exec<{ file: string }>("SELECT file FROM yaynay_media WHERE batch = ?", batch).toArray();
-    if (files.length) await this.env.BLOBS.delete(files.map((f) => this.yaynayMediaKey(wsId, batch, f.file)));
+    await this.deleteObjects(files.map((f) => this.yaynayMediaKey(wsId, batch, f.file)));
     this.sql.exec("DELETE FROM yaynay_media WHERE batch = ?", batch);
     this.sql.exec("DELETE FROM yaynay_cards WHERE batch = ?", batch);
     this.sql.exec("DELETE FROM yaynay_batches WHERE batch = ?", batch);
+    this.sql.exec("DELETE FROM review_routes WHERE kind = 'batch' AND name = ?", batch);
   }
 
   private async pushNotification(note: Record<string, unknown>, category?: string) {
@@ -558,6 +681,9 @@ export class WorkspaceDO extends DurableObject<Env> {
       const app = url.searchParams.get("app") ?? "";
       const reqPath = url.searchParams.get("path") ?? "/";
       const accept = url.searchParams.get("accept") ?? "";
+      // The Worker remembers slugs for a few minutes: after an account deletion this one may belong to someone else.
+      const slug = url.searchParams.get("slug");
+      if (slug !== null && slug !== this.getMeta("slug")) return jsonResponse({ error: "not found" }, 404);
       const appRow = this.sql
         .exec<{ current_release: string; expires_at: number | null }>(
           "SELECT current_release, expires_at FROM apps WHERE name = ?",
@@ -629,6 +755,7 @@ export class WorkspaceDO extends DurableObject<Env> {
 
     if (url.pathname === "/internal/purge" && req.method === "DELETE") {
       const { workspaceId } = (await req.json()) as { workspaceId: string };
+      await this.cleanup; // a delete still running could remove files uploaded after a new sign-up
       // Delete all R2 blobs under ws/<workspaceId>/
       let cursor: string | undefined;
       do {
@@ -647,6 +774,9 @@ export class WorkspaceDO extends DurableObject<Env> {
         "yaynay_batches",
         "yaynay_cards",
         "yaynay_media",
+        "copy_items",
+        "copy_media",
+        "review_routes",
         "devices",
         "tokens",
         "tickets",
@@ -675,20 +805,13 @@ export class WorkspaceDO extends DurableObject<Env> {
     if (resource === "blobs" && seg1 && method === "PUT") {
       if (caller.person) throw new HttpError(403, "only deploy tokens upload blobs");
       if (!SHA256_RE.test(seg1)) throw new HttpError(400, "invalid sha256");
-      const bytes = new Uint8Array(await req.arrayBuffer());
-      if (bytes.length > MAX_DEPLOY_BYTES) throw new HttpError(413, "blob too large");
-      const actual = await sha256Hex(bytes);
-      if (actual !== seg1) throw new HttpError(400, "sha256 mismatch");
-      const used = this.sql.exec<{ total: number }>("SELECT COALESCE(SUM(size), 0) AS total FROM blobs").toArray()[0]?.total ?? 0;
-      const exists = this.sql.exec("SELECT 1 FROM blobs WHERE sha256 = ?", seg1).toArray().length > 0;
-      if (!exists && used + bytes.length > MAX_WORKSPACE_BYTES) {
-        throw new HttpError(413, "workspace storage quota exceeded (500 MB); delete unused apps to free space");
+      const upload = { sha256: seg1 };
+      this.uploads.add(upload); // from here on no cleanup starts deleting this file
+      try {
+        return await this.putBlob(req, caller, seg1);
+      } finally {
+        this.uploads.delete(upload);
       }
-      if (!exists) {
-        await this.env.BLOBS.put(this.blobKey(caller.workspaceId, seg1), bytes);
-        this.sql.exec("INSERT INTO blobs (sha256, size, created_at) VALUES (?, ?, ?)", seg1, bytes.length, Date.now());
-      }
-      return jsonResponse({ sha256: seg1, size: bytes.length }, 201);
     }
 
     if (resource === "devices") {
@@ -720,6 +843,22 @@ export class WorkspaceDO extends DurableObject<Env> {
       return await this.handleTokens(req, caller, seg1);
     }
 
+    if (["copy", "reviews", "yaynay"].includes(resource) && caller.apps) {
+      throw new HttpError(403, "app-scoped tokens cannot access workspace reviews");
+    }
+    if (resource === "reviews" && !seg1 && !caller.person) {
+      if (method === "GET") return jsonResponse(this.pendingReviews(caller.id));
+      if (method === "POST") {
+        const { route, key } = await req.json<{ route: string; key: string }>();
+        if (typeof route !== "string" || typeof key !== "string" || !key) throw new HttpError(400, "expected a receipt");
+        this.ackReview(caller.id, route, key);
+        return jsonResponse({ ok: true });
+      }
+    }
+    if (resource === "copy") {
+      return await this.handleCopy(req, url, caller, url.pathname.split("/").slice(3).map(decodeURIComponent));
+    }
+
     if (resource === "yaynay") {
       const parts = url.pathname.split("/").slice(3).map(decodeURIComponent);
       return await this.handleYaynay(req, url, caller, parts);
@@ -744,8 +883,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       const files = validateManifest(body.files);
       const missing: string[] = [];
       for (const f of files) {
-        const hit = this.sql.exec("SELECT 1 FROM blobs WHERE sha256 = ?", f.sha256).toArray();
-        if (!hit.length) missing.push(f.sha256);
+        if (!this.holdBlob(f.sha256)) missing.push(f.sha256);
       }
       return jsonResponse({ missing: [...new Set(missing)] });
     }
@@ -769,6 +907,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     if (!seg2 && method === "DELETE") {
       if (caller.person) throw new HttpError(403, "the iPhone app cannot remove apps");
       await this.deleteAppInternal(caller.workspaceId, name);
+      await this.gcBlobs(caller.workspaceId);
       return jsonResponse({ removed: name });
     }
 
@@ -813,6 +952,24 @@ export class WorkspaceDO extends DurableObject<Env> {
     }
 
     return jsonResponse({ error: "not found" }, 404);
+  }
+
+  private async putBlob(req: Request, caller: CallerCtx, sha: string): Promise<Response> {
+    await this.blobDeleted(sha);
+    const bytes = new Uint8Array(await req.arrayBuffer());
+    if (bytes.length > MAX_DEPLOY_BYTES) throw new HttpError(413, "blob too large");
+    const actual = await sha256Hex(bytes);
+    if (actual !== sha) throw new HttpError(400, "sha256 mismatch");
+    const used = this.sql.exec<{ total: number }>("SELECT COALESCE(SUM(size), 0) AS total FROM blobs").toArray()[0]?.total ?? 0;
+    const exists = this.holdBlob(sha);
+    if (!exists && used + bytes.length > MAX_WORKSPACE_BYTES) {
+      throw new HttpError(413, "workspace storage quota exceeded (500 MB); delete unused apps to free space");
+    }
+    if (!exists) {
+      await this.env.BLOBS.put(this.blobKey(caller.workspaceId, sha), bytes);
+      this.sql.exec("INSERT OR REPLACE INTO blobs (sha256, size, created_at) VALUES (?, ?, ?)", sha, bytes.length, Date.now());
+    }
+    return jsonResponse({ sha256: sha, size: bytes.length }, 201);
   }
 
   private async handleTokens(req: Request, caller: CallerCtx, tokenName?: string): Promise<Response> {
@@ -913,8 +1070,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     const body = (await req.json()) as { files?: unknown; meta?: Record<string, unknown>; ttl?: unknown };
     const files = validateManifest(body.files);
     for (const f of files) {
-      const hit = this.sql.exec("SELECT 1 FROM blobs WHERE sha256 = ?", f.sha256).toArray();
-      if (!hit.length) throw new HttpError(400, `missing blob ${f.sha256}; upload via PUT /api/blobs/${f.sha256}`);
+      if (!this.hasBlob(f.sha256)) throw new HttpError(400, `missing blob ${f.sha256}; upload via PUT /api/blobs/${f.sha256}`);
     }
     const ttl =
       typeof body.ttl === "number" && Number.isInteger(body.ttl) && body.ttl > 0 && body.ttl <= 366 * 86_400
@@ -1244,7 +1400,7 @@ export class WorkspaceDO extends DurableObject<Env> {
         .slice(KEEP_DONE_NOTES);
       if (old.length) {
         const imgs = old.filter((o) => o.has_image).map((o) => this.noteImageKey(caller.workspaceId, app, o.id));
-        if (imgs.length) await this.env.BLOBS.delete(imgs);
+        await this.deleteObjects(imgs);
         for (const o of old) this.sql.exec("DELETE FROM feedback_notes WHERE id = ?", o.id);
       }
       return jsonResponse({ done });
@@ -1294,6 +1450,261 @@ export class WorkspaceDO extends DurableObject<Env> {
     return jsonResponse({ error: "not found" }, 404);
   }
 
+  private async reviewMedia(req: Request, caller: CallerCtx, kind: "copy" | "yaynay", batchName: string, id?: string) {
+    const method = req.method;
+    const agent = !caller.person;
+    const key = (file: string) => `ws/${caller.workspaceId}/${kind}/${batchName}/${file}`;
+    if (!id && method === "POST") {
+      if (!agent) throw new HttpError(403, "only agents upload media");
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      const ext = sniffMedia(bytes);
+      if (!ext) throw new HttpError(415, "media are JPEG, PNG, GIF or WebP images, or MP4/MOV videos");
+      if (isVideo(`x.${ext}`)) {
+        if (bytes.length > MAX_VIDEO_BYTES) throw new HttpError(413, "video is larger than 50 MB");
+        const seconds = mp4SecondsFromBuffer(bytes);
+        if (seconds === null) throw new HttpError(415, "could not read the video's length; send an MP4 or MOV");
+        if (seconds > MAX_VIDEO_SECONDS) throw new HttpError(413, `the video is ${Math.round(seconds)} s; keep it to ${MAX_VIDEO_SECONDS} s`);
+      } else if (bytes.length > MAX_IMAGE_BYTES) {
+        throw new HttpError(413, "images are at most 20 MB");
+      }
+      const hash = (await sha256Hex(bytes)).slice(0, 16);
+      const file = `${hash}.${ext}`;
+      const contentType = MEDIA_TYPES[`.${ext}`] ?? "application/octet-stream";
+      await this.env.BLOBS.put(key(file), bytes, {
+        httpMetadata: { contentType },
+      });
+      this.sql.exec(
+        `INSERT OR REPLACE INTO ${kind}_media (batch, file, content_type, size) VALUES (?, ?, ?, ?)`,
+        batchName,
+        file,
+        contentType,
+        bytes.length,
+      );
+      return jsonResponse({ file }, 201);
+    }
+
+    if (id && (method === "GET" || method === "HEAD")) {
+      if (!MEDIA_RE.test(id)) throw new HttpError(404, `no media ${id}`);
+      const obj = await this.env.BLOBS.get(key(id));
+      if (!obj) throw new HttpError(404, `no media ${id} in batch ${batchName}`);
+      const ext = id.slice(id.lastIndexOf("."));
+      const headers = new Headers({
+        "content-type": MEDIA_TYPES[ext] ?? "application/octet-stream",
+        "cache-control": "private, max-age=86400",
+        "content-length": String(obj.size),
+        "accept-ranges": "bytes",
+      });
+      return new Response(method === "HEAD" ? null : obj.body, { headers });
+    }
+
+    return jsonResponse({ error: "not found" }, 404);
+  }
+
+  // Only the submitting CLI knows which local session a route represents.
+  private newRoute(token: string, kind: "copy" | "batch", name: string) {
+    const route = randomHex(16);
+    this.sql.exec("INSERT INTO review_routes (route, token, kind, name) VALUES (?, ?, ?, ?)", route, token, kind, name);
+    return route;
+  }
+
+  private pendingReviews(token: string) {
+    const routes = this.sql.exec<{ route: string; kind: string; name: string }>(
+      "SELECT route, kind, name FROM review_routes WHERE token = ? AND pending = 1", token,
+    ).toArray();
+    const reviews: { route: string; key: string; message: string }[] = [];
+    for (const { route, kind, name } of routes) {
+      if (kind === "copy") {
+        const first = this.readCopy(name).outbox[0];
+        if (first) reviews.push({ route, key: first.reviewId!, message: first.text });
+        continue;
+      }
+      const batch = this.loadBatch(name);
+      const pending = batch ? batchUndelivered(batch).filter(c => c.thread === route) : [];
+      if (!batch || !pending.length) {
+        this.sql.exec("UPDATE review_routes SET pending = 0 WHERE route = ?", route);
+        continue;
+      }
+      // Freeze a summary before handing it to the connector. Later answers wait for its receipt.
+      const prior = pending.find(c => c.verdict!.reviewId)?.verdict!.reviewId;
+      if (!prior && !batchReady(batch)) continue;
+      const key = prior ?? randomHex(16);
+      const cards = pending.filter(c => c.verdict!.reviewId === prior).slice(0, 20);
+      if (!prior) for (const card of cards) {
+        card.verdict!.reviewId = key;
+        this.saveVerdict(name, card);
+      }
+      reviews.push({ route, key, message: renderSummary({ batch: name, cards }, cards) });
+    }
+    return reviews;
+  }
+
+  private saveVerdict(batch: string, card: Card) {
+    this.sql.exec("UPDATE yaynay_cards SET verdict_json = ? WHERE batch = ? AND id = ?", JSON.stringify(card.verdict), batch, card.id);
+  }
+
+  private ackReview(token: string, route: string, key: string) {
+    const row = this.sql.exec<{ kind: string; name: string }>(
+      "SELECT kind, name FROM review_routes WHERE token = ? AND route = ?", token, route,
+    ).toArray()[0];
+    if (!row) throw new HttpError(404, "unknown review route");
+    if (row.kind === "copy") {
+      const item = this.readCopy(row.name);
+      const first = item.outbox[0];
+      if (first?.reviewId === key && copy.markDelivered(item, [first])) this.writeCopy(item);
+      // Reopening while the connector is sending an approval requires a correction
+      // only if that specific approval actually reached the session.
+      if (item.withdrawnApproval === key) {
+        delete item.withdrawnApproval;
+        copy.reopenedAfterSend(item);
+        this.writeCopy(item);
+      }
+      return;
+    }
+    const batch = this.loadBatch(row.name);
+    if (!batch) return;
+    for (const c of batchUndelivered(batch)) {
+      if (c.thread !== route || c.verdict!.reviewId !== key) continue;
+      c.verdict!.flushed = new Date().toISOString();
+      this.saveVerdict(row.name, c);
+    }
+    if (!batchUndelivered(batch).some(c => c.thread === route)) {
+      this.sql.exec("UPDATE review_routes SET pending = 0 WHERE route = ?", route);
+    }
+    this.notifyBatchWaiters(row.name);
+  }
+
+  private readCopy(id: string): copy.Item {
+    const row = this.sql.exec<{ item: string }>("SELECT item FROM copy_items WHERE id = ?", id).toArray()[0];
+    if (!row) throw new HttpError(404, `no copy ${id}`);
+    return JSON.parse(row.item);
+  }
+
+  private notifyCopyWaiters(id: string) {
+    for (const waiter of this.copyWaiters.get(id) ?? []) {
+      clearTimeout(waiter.timer);
+      waiter.resolve();
+    }
+    this.copyWaiters.delete(id);
+  }
+
+  private writeCopy(item: copy.Item) {
+    item.updated = new Date(Math.max(Date.now(), Date.parse(item.updated) + 1)).toISOString();
+    for (const message of item.outbox) message.reviewId ??= randomHex(16);
+    const due = copy.draftDue(item, YAYNAY_IDLE_MS);
+    const data = JSON.stringify(item);
+    // Keep headroom under Durable Object SQLite's 2 MB row limit, including auto-sent drafts.
+    const preview = due === null ? item : structuredClone(item);
+    if (due !== null) copy.takeDraft(preview);
+    const bytes = new TextEncoder();
+    if (bytes.encode(data).length > 1_800_000 || (due !== null && bytes.encode(JSON.stringify(preview)).length > 1_799_900)) {
+      throw new HttpError(413, "copy history is too large, start a new item");
+    }
+    if (preview.thread && preview.outbox.some(m => m.text.length > 128000)) throw new HttpError(413, "send a smaller round of markup");
+    this.sql.exec("INSERT OR REPLACE INTO copy_items (id, created, overview, due, item) VALUES (?, ?, ?, ?, ?)",
+      item.id, item.created, JSON.stringify(copy.overview(item)), due, data);
+    if (item.thread) this.sql.exec("UPDATE review_routes SET pending = ? WHERE route = ?", item.outbox.length ? 1 : 0, item.thread);
+    if (due !== null) this.scheduleNextAlarm();
+    this.notifyCopyWaiters(item.id);
+  }
+
+  private copyView(item: copy.Item) {
+    const due = copy.draftDue(item, YAYNAY_IDLE_MS);
+    const draft = { held: !!item.draft?.held, due: due === null ? undefined : new Date(due).toISOString() };
+    const pending = item.outbox[0];
+    const agent = pending ? { state: item.thread ? "sending" : "saved", kind: pending.kind }
+      : item.delivered ? { state: "delivered", ...item.delivered } : null;
+    return { ...copy.view(item), status: { draft, agent }, idleSeconds: YAYNAY_IDLE_MS / 1000 };
+  }
+
+  private notifyRevision(item: copy.Item) {
+    const rev = item.revisions.at(-1)!;
+    this.ctx.waitUntil(this.pushNotification({
+      title: "Copy", body: `${rev.n === 1 ? "New copy" : "Revision " + rev.n} · ${item.title}`,
+      server: this.serverUrl(), path: `/copy?item=${item.id}`, copy: item.id,
+    }));
+  }
+
+  private async handleCopy(req: Request, url: URL, caller: CallerCtx, parts: string[]) {
+    const [resource, name, action, file] = parts;
+    const method = req.method;
+    const agent = !caller.person;
+    if (resource !== "items" || parts.length > 4) throw new HttpError(404, "not found");
+    if (!name && method === "GET") {
+      return jsonResponse(this.sql.exec<{ overview: string }>("SELECT overview FROM copy_items ORDER BY created DESC")
+        .toArray().map(row => JSON.parse(row.overview)));
+    }
+    if (!name && method === "POST") {
+      if (!agent) throw new HttpError(403, "only agents create copy");
+      const body = await req.json<Record<string, unknown>>();
+      const item = copy.newItem(body);
+      if (this.sql.exec("SELECT 1 FROM copy_items WHERE id = ?", item.id).toArray().length) throw new HttpError(409, "copy already exists");
+      for (const media of item.media) {
+        if (!this.sql.exec("SELECT 1 FROM copy_media WHERE batch = ? AND file = ?", item.id, media).toArray().length) {
+          throw new HttpError(400, "upload the media to this item first");
+        }
+      }
+      this.ctx.storage.transactionSync(() => {
+        if (routeLabel(body.thread)) item.thread = this.newRoute(caller.id, "copy", item.id);
+        this.writeCopy(item);
+      });
+      this.notifyRevision(item);
+      return jsonResponse({ ...this.copyView(item), route: item.thread }, 201);
+    }
+    const id = copy.checkId(name);
+    if (action === "media") return this.reviewMedia(req, caller, "copy", id, file);
+    if (file) throw new HttpError(404, "not found");
+    if (!action && method === "GET") {
+      const wait = Math.min(55, Math.max(0, Number(url.searchParams.get("wait")) || 0));
+      const end = Date.now() + wait * 1000;
+      let item = this.readCopy(id);
+      while (Date.now() < end && (agent ? !item.outbox.length : item.updated === url.searchParams.get("since"))) {
+        await this.waitOn(this.copyWaiters, id, end - Date.now());
+        item = this.readCopy(id);
+      }
+      if (agent && url.searchParams.has("wait") && item.outbox.length) {
+        const sent = item.outbox;
+        const message = sent.map(m => m.text).join("\n\n---\n\n");
+        if (!item.thread && copy.markDelivered(item, sent)) this.writeCopy(item);
+        return jsonResponse({ ...this.copyView(item), read: true, message });
+      }
+      return jsonResponse(this.copyView(item));
+    }
+    if (!action && method === "DELETE") {
+      if (!agent) throw new HttpError(403, "only agents remove copy");
+      this.readCopy(id);
+      const files = this.sql.exec<{ file: string }>("SELECT file FROM copy_media WHERE batch = ?", id).toArray();
+      this.sql.exec("DELETE FROM copy_items WHERE id = ?", id);
+      this.sql.exec("DELETE FROM copy_media WHERE batch = ?", id);
+      this.sql.exec("DELETE FROM review_routes WHERE kind = 'copy' AND name = ?", id);
+      this.notifyCopyWaiters(id);
+      await this.deleteObjects(files.map(f => `ws/${caller.workspaceId}/copy/${id}/${f.file}`));
+      return jsonResponse({ removed: id });
+    }
+    if (agent !== (action === "revisions")) throw new HttpError(403, "agents revise, reviewers mark up and approve");
+    const body = ["draft", "revisions", "restore", "seen"].includes(action) ? await req.json<Record<string, unknown>>() : {};
+    const item = this.readCopy(id);
+    switch (method + " " + action) {
+      case "POST revisions": copy.revise(item, body); break;
+      case "PUT draft": copy.saveDraft(item, body); break;
+      case "POST send":
+        if (item.round || item.approved) throw new HttpError(409, "this copy is locked");
+        copy.takeDraft(item);
+        break;
+      case "DELETE round": copy.takeBack(item); break;
+      case "POST restore": copy.restore(item, body.revision); break;
+      case "POST approve": copy.approve(item); break;
+      case "DELETE approve":
+        if (item.thread && item.approved) item.withdrawnApproval = item.outbox.find(m => m.kind === "approved")?.reviewId;
+        copy.reopen(item);
+        break;
+      case "POST seen": copy.markSeen(item, body.revision); break;
+      default: throw new HttpError(404, "not found");
+    }
+    this.writeCopy(item);
+    if (action === "revisions") this.notifyRevision(item);
+    return jsonResponse(this.copyView(item));
+  }
+
   // --- Yay/Nay -------------------------------------------------------------
 
   private loadBatch(batch: string): { batch: string; created: string; updated: string; sent?: string; cards: Card[] } | null {
@@ -1310,14 +1721,31 @@ export class WorkspaceDO extends DurableObject<Env> {
         batch,
       )
       .toArray()
-      .map((r) => {
-        const card = JSON.parse(r.card_json) as Card;
-        if (r.verdict_json) card.verdict = JSON.parse(r.verdict_json) as Verdict;
-        return card;
-      });
+      .map(readCard);
     return { batch: row.batch, created: row.created_at, updated: row.updated_at, sent: row.sent_at ?? undefined, cards };
   }
 
+  /**
+   * Build the missing card indexes once the current response is out, one at a time so other requests get in between.
+   * One that fails or is cut off is tried again the next time this object starts.
+   */
+  private indexCardsLater() {
+    if (this.cardIndexesStarted) return;
+    this.cardIndexesStarted = true;
+    const build = async () => {
+      for (const index of CARD_INDEXES) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        try {
+          this.sql.exec(`CREATE INDEX IF NOT EXISTS ${index}`);
+        } catch (err) {
+          console.error("card index:", (err as Error).message);
+        }
+      }
+    };
+    this.ctx.waitUntil(build());
+  }
+
+  /** Every batch with every card. Slow in a large workspace: not for anything the app polls. */
   private listBatches() {
     const names = this.sql
       .exec<{ batch: string }>("SELECT batch FROM yaynay_batches ORDER BY created_at DESC")
@@ -1332,28 +1760,68 @@ export class WorkspaceDO extends DurableObject<Env> {
     const agent = !caller.person;
 
     if (resource === "deck" && !batchName && method === "GET") {
-      const first = url.searchParams.get("batch") ?? undefined;
-      const batches = this.listBatches().reverse();
-      const order = first ? [...batches.filter((b) => b.batch === first), ...batches.filter((b) => b.batch !== first)] : batches;
-      const cards = order.flatMap((b) => b.cards.filter((c) => !c.verdict).map((c) => ({ batch: b.batch, ...c })));
-      const rates = Object.fromEntries(computeStats(batches).map((s) => [s.channel, { yay: s.yay, nay: s.nay, likeRate: s.likeRate }]));
+      this.indexCardsLater();
+      const first = url.searchParams.get("batch") ?? "";
+      const cards = this.sql
+        .exec<{ batch: string; card_json: string; verdict_json: null }>(
+          `SELECT c.batch, card_json, verdict_json FROM yaynay_cards c JOIN yaynay_batches b ON b.batch = c.batch
+           WHERE verdict_json IS NULL AND ${VERDICT} IS NULL ORDER BY c.batch = ? DESC, b.created_at, b.rowid DESC, seq`,
+          first,
+        )
+        .toArray()
+        .map((r) => ({ batch: r.batch, ...readCard(r) }));
+      const byChannel = new Map<string | undefined, { yay: number; nay: number }>();
+      for (const { verdict, channel, n } of this.sql.exec<{ verdict: string; channel: string | null; n: number }>(
+        `SELECT ${VERDICT} AS verdict, ${CHANNEL} AS channel, COUNT(*) AS n FROM yaynay_cards WHERE ${VERDICT} > '' GROUP BY 1, 2`,
+      ).toArray()) {
+        const name = channel === null ? undefined : JSON.parse(channel);
+        const rate = byChannel.get(name) ?? { yay: 0, nay: 0 };
+        if (verdict === "yay" || verdict === "nay") rate[verdict] = n;
+        byChannel.set(name, rate);
+      }
+      const rates = Object.fromEntries(
+        [...byChannel.keys()].sort().map((name) => {
+          const { yay, nay } = byChannel.get(name)!;
+          return [name, { yay, nay, likeRate: likeRate(yay, nay) }];
+        }),
+      );
       return jsonResponse({ cards, rates });
     }
 
     if (resource === "deliveries" && !batchName && method === "GET") {
+      this.indexCardsLater();
       const now = Date.now();
-      const deliveries = this.listBatches()
+      // The only batches computeDelivery can return: an unsent answer from the last day, or answers delivered in the last 15 minutes.
+      const deliveries = this.sql
+        .exec<{ batch: string }>(
+          `SELECT batch FROM yaynay_batches WHERE batch IN (
+             SELECT batch FROM yaynay_cards WHERE verdict_json IS NOT NULL AND ${ANSWERED_AT} > ? AND ${FLUSHED_AT} IS NULL
+             UNION ALL SELECT batch FROM yaynay_cards WHERE ${FLUSHED_AT} > ?
+           ) ORDER BY created_at DESC, rowid`,
+          new Date(now - UNSENT_SHOWN_MS).toISOString(),
+          new Date(now - DELIVERED_SHOWN_MS).toISOString(),
+        )
+        .toArray()
+        .map((r) => this.loadBatch(r.batch)!)
         .map((b) => computeDelivery(b, now, (this.batchWaiters.get(b.batch)?.size ?? 0) > 0 || this.ctx.getWebSockets(`batch:${b.batch}`).length > 0))
         .filter(Boolean);
       return jsonResponse({ deliveries });
     }
 
     if (resource === "history" && !batchName && method === "GET") {
+      this.indexCardsLater();
       const limit = Math.min(Math.max(Math.floor(Number(url.searchParams.get("limit"))) || 100, 1), 500);
-      const before = url.searchParams.get("before") ?? undefined;
-      const answered = this.listBatches()
-        .flatMap((b) => b.cards.filter((c) => c.verdict && (!before || c.verdict.at < before)).map((c) => ({ batch: b.batch, ...c })))
-        .sort((a, b) => b.verdict!.at.localeCompare(a.verdict!.at));
+      const before = url.searchParams.get("before") || "~"; // "~" sorts after every date
+      const answered = this.sql
+        .exec<{ batch: string; card_json: string; verdict_json: string }>(
+          `SELECT c.batch, card_json, verdict_json FROM yaynay_cards c JOIN yaynay_batches b ON b.batch = c.batch
+           WHERE verdict_json IS NOT NULL AND ${ANSWERED_AT} < ?
+           ORDER BY ${ANSWERED_AT} DESC, b.created_at DESC, b.rowid, seq LIMIT ?`,
+          before,
+          limit + 1,
+        )
+        .toArray()
+        .map((r) => ({ batch: r.batch, ...readCard(r) }));
       const answers = answered.slice(0, limit);
       return jsonResponse({ answers, next: answered.length > limit ? answers.at(-1)!.verdict!.at : undefined });
     }
@@ -1365,7 +1833,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     if (resource === "cards" && !batchName && method === "POST") {
       if (!agent) throw new HttpError(403, "only agents (Slipway tokens) push cards");
       const body = (await req.json()) as { thread?: unknown; cards?: unknown };
-      const defaultThread = typeof body.thread === "string" && body.thread.trim() ? body.thread.trim().slice(0, 150) : undefined;
+      const defaultThread = routeLabel(body.thread);
       if (!Array.isArray(body.cards) || !body.cards.length || body.cards.length > 100) {
         throw new HttpError(400, 'expected {"cards": [...]} with 1-100 cards');
       }
@@ -1377,7 +1845,9 @@ export class WorkspaceDO extends DurableObject<Env> {
         }
       });
       const nowIso = new Date().toISOString();
-      for (const batch of new Set(checked.map((c) => c.batch))) {
+      // Validate every batch before issuing routes. A partial push would strand the
+      // first batch without the route ids the CLI needs to collect its reviews.
+      const batches = [...new Set(checked.map((c) => c.batch))].map(batch => {
         const added = checked.filter((c) => c.batch === batch).map((c) => c.card);
         for (const file of added.flatMap((c) => [...c.media, ...(c.options ?? []).flatMap((o) => o.media ?? [])])) {
           const hit = this.sql.exec("SELECT 1 FROM yaynay_media WHERE batch = ? AND file = ?", batch, file).toArray();
@@ -1387,6 +1857,9 @@ export class WorkspaceDO extends DurableObject<Env> {
         const fresh = !prev || prev.cards.every((c) => c.verdict);
         const baseSeq = prev ? prev.cards.length : 0;
         if (baseSeq + added.length > 200) throw new HttpError(409, "a batch holds at most 200 cards");
+        return { batch, added, fresh, baseSeq };
+      });
+      for (const { batch, added, fresh, baseSeq } of batches) {
         this.sql.exec(
           `INSERT INTO yaynay_batches (batch, created_at, updated_at, sent_at, finished_at, media_purged)
            VALUES (?, ?, ?, NULL, NULL, 0)
@@ -1395,7 +1868,13 @@ export class WorkspaceDO extends DurableObject<Env> {
           nowIso,
           nowIso,
         );
+        // Each submission gets new server-generated routes, even when a label is reused.
+        const routes = new Map<string, string>();
         added.forEach((card, idx) => {
+          if (card.thread) {
+            if (!routes.has(card.thread)) routes.set(card.thread, this.newRoute(caller.id, "batch", batch));
+            card.thread = routes.get(card.thread);
+          }
           this.sql.exec(
             "INSERT INTO yaynay_cards (batch, id, seq, card_json, verdict_json) VALUES (?, ?, ?, ?, NULL)",
             batch,
@@ -1424,7 +1903,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       }
       return jsonResponse(
         {
-          cards: checked.map(({ batch, card }) => ({ batch, id: card.id, ref: card.ref })),
+          cards: checked.map(({ batch, card }) => ({ batch, id: card.id, ref: card.ref, route: card.thread })),
           deck: `${this.serverUrl()}/yaynay`,
         },
         201,
@@ -1457,21 +1936,21 @@ export class WorkspaceDO extends DurableObject<Env> {
         b = this.loadBatch(batchName);
       }
       if (!b) throw new HttpError(404, `no batch ${batchName}`);
-      if (agent && batchReady(b)) {
+      // Written before the answers are marked as read: after that the batch no longer counts as ready.
+      const overview = batchOverview(b);
+      const reply = jsonResponse({ ...overview, list: b.cards, summary: renderSummary(b, b.cards) });
+      if (agent && url.searchParams.has("wait") && overview.ready) {
         const nowIso = new Date().toISOString();
         for (const c of b.cards) {
+          // Legacy batches may have a plain thread but no connector route.
+          if (c.thread && this.sql.exec("SELECT 1 FROM review_routes WHERE route = ?", c.thread).toArray().length) continue;
           if (c.verdict && !c.verdict.flushed) {
             c.verdict.flushed = nowIso;
-            this.sql.exec(
-              "UPDATE yaynay_cards SET verdict_json = ? WHERE batch = ? AND id = ?",
-              JSON.stringify(c.verdict),
-              batchName,
-              c.id,
-            );
+            this.saveVerdict(batchName, c);
           }
         }
       }
-      return jsonResponse({ ...batchOverview(b), list: b.cards, summary: renderSummary(b, b.cards) });
+      return reply;
     }
 
     if (!action && method === "DELETE") {
@@ -1482,48 +1961,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       return jsonResponse({ removed: batchName });
     }
 
-    if (action === "media" && !id && method === "POST") {
-      if (!agent) throw new HttpError(403, "only agents upload media");
-      const bytes = new Uint8Array(await req.arrayBuffer());
-      const ext = sniffMedia(bytes);
-      if (!ext) throw new HttpError(415, "media are JPEG, PNG, GIF or WebP images, or MP4/MOV videos");
-      if (isVideo(`x.${ext}`)) {
-        if (bytes.length > MAX_VIDEO_BYTES) throw new HttpError(413, "video is larger than 50 MB");
-        const seconds = mp4SecondsFromBuffer(bytes);
-        if (seconds === null) throw new HttpError(415, "could not read the video's length; send an MP4 or MOV");
-        if (seconds > MAX_VIDEO_SECONDS) throw new HttpError(413, `the video is ${Math.round(seconds)} s; keep it to ${MAX_VIDEO_SECONDS} s`);
-      } else if (bytes.length > MAX_IMAGE_BYTES) {
-        throw new HttpError(413, "images are at most 20 MB");
-      }
-      const hash = (await sha256Hex(bytes)).slice(0, 16);
-      const file = `${hash}.${ext}`;
-      const contentType = MEDIA_TYPES[`.${ext}`] ?? "application/octet-stream";
-      await this.env.BLOBS.put(this.yaynayMediaKey(caller.workspaceId, batchName, file), bytes, {
-        httpMetadata: { contentType },
-      });
-      this.sql.exec(
-        "INSERT OR REPLACE INTO yaynay_media (batch, file, content_type, size) VALUES (?, ?, ?, ?)",
-        batchName,
-        file,
-        contentType,
-        bytes.length,
-      );
-      return jsonResponse({ file }, 201);
-    }
-
-    if (action === "media" && id && !sub && (method === "GET" || method === "HEAD")) {
-      if (!MEDIA_RE.test(id)) throw new HttpError(404, `no media ${id}`);
-      const obj = await this.env.BLOBS.get(this.yaynayMediaKey(caller.workspaceId, batchName, id));
-      if (!obj) throw new HttpError(404, `no media ${id} in batch ${batchName}`);
-      const ext = id.slice(id.lastIndexOf("."));
-      const headers = new Headers({
-        "content-type": MEDIA_TYPES[ext] ?? "application/octet-stream",
-        "cache-control": "private, max-age=86400",
-        "content-length": String(obj.size),
-        "accept-ranges": "bytes",
-      });
-      return new Response(method === "HEAD" ? null : obj.body, { headers });
-    }
+    if (action === "media" && !sub) return this.reviewMedia(req, caller, "yaynay", batchName, id);
 
     if (action === "send" && !id && method === "POST") {
       const b = this.loadBatch(batchName);
@@ -1537,12 +1975,13 @@ export class WorkspaceDO extends DurableObject<Env> {
 
     if (action === "cards" && id && sub === "verdict" && (method === "PUT" || method === "DELETE")) {
       if (!CARD_RE.test(id)) throw new HttpError(404, `no card ${id}`);
+      if (agent) throw new HttpError(403, "only signed-in reviewers can answer cards");
+      const v = method === "PUT" ? await req.json<Record<string, unknown>>() : {};
       const b = this.loadBatch(batchName);
       const card = b?.cards.find((c) => c.id === id);
       if (!b || !card) throw new HttpError(404, `no card ${id} in batch ${batchName}`);
       const nowIso = new Date().toISOString();
       if (method === "PUT") {
-        const v = (await req.json()) as Record<string, unknown>;
         const verdict = v.verdict as Verdict["verdict"];
         if (!VERDICTS.includes(verdict)) throw new HttpError(400, `verdict is one of ${VERDICTS.join(", ")}`);
         const choice = verdict === "choice" ? cleanText(v.choice, 20) : undefined;
@@ -1553,12 +1992,7 @@ export class WorkspaceDO extends DurableObject<Env> {
         if (verdict === "reply" && !note) throw new HttpError(400, "note is required for reply");
         const reason = cleanText(v.reason, 40);
         card.verdict = { verdict, choice, reason, note, at: nowIso, by: caller.person ?? caller.name };
-        this.sql.exec(
-          "UPDATE yaynay_cards SET verdict_json = ? WHERE batch = ? AND id = ?",
-          JSON.stringify(card.verdict),
-          batchName,
-          id,
-        );
+        this.saveVerdict(batchName, card);
       } else {
         card.verdict = undefined;
         this.sql.exec("UPDATE yaynay_cards SET verdict_json = NULL WHERE batch = ? AND id = ?", batchName, id);
@@ -1570,6 +2004,7 @@ export class WorkspaceDO extends DurableObject<Env> {
         done ? Date.now() : null,
         batchName,
       );
+      if (card.thread) this.sql.exec("UPDATE review_routes SET pending = 1 WHERE route = ?", card.thread);
       if (done) this.scheduleNextAlarm();
       this.notifyBatchWaiters(batchName);
       return jsonResponse({ card, ...batchOverview(b) });
@@ -1579,7 +2014,24 @@ export class WorkspaceDO extends DurableObject<Env> {
   }
 }
 
+/** The promise, or a failure once it takes longer than `ms`. */
+function settleWithin<T>(ms: number, promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("storage took too long")), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 // --- Validation & formatting helpers ---------------------------------------
+
+function routeLabel(value: unknown): string | undefined {
+  if (value == null || value === "") return;
+  if (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,159}$/.test(value)) {
+    throw new HttpError(400, "invalid thread");
+  }
+  return value;
+}
 
 function cleanText(v: unknown, max: number): string | undefined {
   if (typeof v !== "string") return undefined;
@@ -1736,7 +2188,7 @@ function cleanCard(given: unknown, defaultThread?: string): { batch: string; car
       path: appPath,
       options,
       reasons,
-      thread: cleanText(c.thread, 150) ?? defaultThread,
+      thread: routeLabel(c.thread) ?? defaultThread,
       created: new Date().toISOString(),
     },
   };
@@ -1775,6 +2227,12 @@ function mp4SecondsFromBuffer(b: Uint8Array): number | null {
   const scale = ver === 1 ? view.getUint32(mvhd[0] + 20) : view.getUint32(mvhd[0] + 12);
   const dur = ver === 1 ? Number(view.getBigUint64(mvhd[0] + 24)) : view.getUint32(mvhd[0] + 16);
   return scale ? dur / scale : null;
+}
+
+function readCard(r: { card_json: string; verdict_json: string | null }) {
+  const card = JSON.parse(r.card_json) as Card;
+  if (r.verdict_json) card.verdict = JSON.parse(r.verdict_json) as Verdict;
+  return card;
 }
 
 function batchFinished(b: { cards: Card[] }) {
@@ -1816,16 +2274,20 @@ function batchOverview(b: { batch: string; created: string; updated: string; sen
   };
 }
 
-function computeDelivery(b: { batch: string; cards: Card[]; sent?: string }, now: number, hasWaiter: boolean) {
+const UNSENT_SHOWN_MS = 24 * 3600_000;
+const DELIVERED_SHOWN_MS = 15 * 60_000;
+
+/** The deliveries call reads only the batches this can return something for: change its query along with these rules. */
+export function computeDelivery(b: { batch: string; cards: Card[]; sent?: string }, now: number, hasWaiter: boolean) {
   const pending = batchUndelivered(b);
   const last = b.cards.reduce((t, c) => (c.verdict?.flushed && c.verdict.flushed > t ? c.verdict.flushed : t), "");
   const delivered = last || undefined;
   if (!pending.length) {
-    return delivered && now - Date.parse(delivered) < 15 * 60_000
+    return delivered && now - Date.parse(delivered) < DELIVERED_SHOWN_MS
       ? { batch: b.batch, state: "delivered", pending: 0, delivered }
       : null;
   }
-  if (!pending.some((c) => now - Date.parse(c.verdict!.at) < 24 * 3600_000)) return null;
+  if (!pending.some((c) => now - Date.parse(c.verdict!.at) < UNSENT_SHOWN_MS)) return null;
   if (hasWaiter) {
     const due = batchReady(b, now) ? now : pausedAt(b);
     return { batch: b.batch, state: "sending", pending: pending.length, due: due ? new Date(Math.max(due, now)).toISOString() : undefined, delivered };
@@ -1833,20 +2295,23 @@ function computeDelivery(b: { batch: string; cards: Card[]; sent?: string }, now
   return { batch: b.batch, state: "saved", pending: pending.length, delivered };
 }
 
+function likeRate(yay: number, nay: number) {
+  return yay + nay ? Math.round((1000 * yay) / (yay + nay)) / 1000 : null;
+}
+
 function computeStats(batches: { cards: Card[] }[], channel?: string) {
   const cards = batches.flatMap((b) => b.cards).filter((c) => c.verdict && (!channel || c.channel === channel));
-  const rate = (yay: number, nay: number) => (yay + nay ? Math.round((1000 * yay) / (yay + nay)) / 1000 : null);
   return [...new Set(cards.map((c) => c.channel))].sort().map((ch) => {
     const mine = cards.filter((c) => c.channel === ch);
     const stages = STAGES.filter((s) => mine.some((c) => c.stage === s)).map((stage) => {
       const t = tally(mine.filter((c) => c.stage === stage));
-      return { stage, ...t, likeRate: rate(t.yay, t.nay) };
+      return { stage, ...t, likeRate: likeRate(t.yay, t.nay) };
     });
     const t = tally(mine);
     const reasons = new Map<string, number>();
     for (const c of mine) if (c.verdict?.verdict === "nay" && c.verdict.reason) reasons.set(c.verdict.reason, (reasons.get(c.verdict.reason) ?? 0) + 1);
     const nayReasons = [...reasons].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count).slice(0, 5);
-    return { channel: ch, stages, yay: t.yay, nay: t.nay, likeRate: rate(t.yay, t.nay), nayReasons };
+    return { channel: ch, stages, yay: t.yay, nay: t.nay, likeRate: likeRate(t.yay, t.nay), nayReasons };
   });
 }
 

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import vm from "node:vm";
 import { diff, edits } from "../src/copy-diff.js";
 import * as copy from "../src/copy.ts";
 import { cli, useServer } from "./helpers.ts";
@@ -263,4 +264,155 @@ test("a thread that can't be reached is retried, and the page says why", async (
   assert.equal(it.round.delivered, undefined);
   assert.match(await s.slipway("copy", "rm", "broken"), /removed broken/);
   assert.equal((await page("GET", "items/broken")).status, 404);
+});
+
+// What the page makes of a reply: the parts left out are the ones it has.
+type Reply = Record<string, any>;
+const merged = (had: Reply, v: Reply): Reply => (v.same ? { ...had, ...v } : v);
+const bare = ({ version: _v, same: _s, draft: _d, ...rest }: Reply) => rest;
+
+test("a page that says what it has gets the whole item only when more than the draft changed", async () => {
+  const f = await files("slim", { "one.md": "One two three.", "two.md": "One two four." });
+  await s.slipway("copy", "new", "slim", "--file", f("one.md"));
+  const url = "items/slim", draft = (base: number, text: string, more = {}) => ({ base, text, held: true, ...more });
+  let has = (await page("GET", `${url}?have=`)).json;
+  assert.match(has.version, /^[0-9a-f]{64}$/);
+  // Each step's reply, put together with what the page had, is the item as anyone else reads it.
+  const step = async (whole: boolean, method: string, route: string, body?: unknown) => {
+    const { status, json } = await page(method, `${url}${route}${route.includes("?") ? "&" : "?"}have=${has.version}`, body);
+    assert.equal(status, 200);
+    assert.equal(!json.same, whole, `${method} ${route}`);
+    assert.equal("revisions" in json, whole);
+    has = merged(has, json);
+    assert.deepEqual(bare(has), bare(await item("slim")), `${method} ${route}`);
+    return json;
+  };
+  const saved = await step(false, "PUT", "/draft", draft(1, "One two three!"));
+  assert.ok(!("draft" in saved), "its own draft isn't sent back");
+  assert.equal((await step(false, "GET", "")).draft.text, "One two three!", "a draft it may not have is");
+  assert.ok(!("draft" in (await step(false, "GET", `?since=${has.updated}`))), "nothing changed");
+  // The same request again, as after a dropped connection, changes nothing.
+  await step(false, "PUT", "/draft", draft(1, "One two three!"));
+  await step(false, "PUT", "/draft", draft(1, "One two three."));
+  assert.equal((await step(false, "GET", "")).draft, null, "the draft is gone");
+
+  // A round sent and taken back, an approval and its reopening: as many revisions as before, but never the same item.
+  const first = has.version;
+  await step(false, "PUT", "/draft", draft(1, "One two three.", { notes: [{ id: "n1", text: "shorter" }] }));
+  await step(true, "POST", "/send");
+  await step(false, "PUT", "/draft", draft(1, "One two three.", { notes: [{ id: "n2", text: "warmer" }] }));
+  assert.equal((await step(true, "DELETE", "/round")).draft.notes.length, 2);
+  await step(false, "PUT", "/draft", draft(1, "One two three."));
+  await step(true, "POST", "/approve");
+  assert.equal((await page("PUT", `${url}/draft?have=${has.version}`, draft(1, "No"))).status, 409);
+  await step(true, "DELETE", "/approve");
+  await s.slipway("copy", "revise", "slim", "--file", f("two.md"));
+  assert.equal((await page("PUT", `${url}/draft?have=${has.version}`, draft(1, "One two three?"))).status, 409);
+  await step(true, "GET", "");
+  await step(true, "POST", "/restore", { revision: 1 });
+
+  // The version outlives the server, and an item made anew under the same id has another.
+  await s.stop();
+  await s.start();
+  await step(false, "PUT", "/draft", draft(3, "One two three!"));
+  await s.slipway("copy", "rm", "slim");
+  await s.slipway("copy", "new", "slim", "--file", f("one.md"));
+  assert.notEqual((await page("GET", `${url}?have=${first}`)).json.version, first);
+
+  // Without ?have= (the CLI, agents, the app) nothing is left out and nothing added.
+  const plain = (await page("PUT", `${url}/draft`, draft(1, "One two three!"))).json;
+  assert.deepEqual(plain, await item("slim"));
+  assert.ok(plain.revisions && plain.draft && !("version" in plain) && !("same" in plain));
+});
+
+test("a page's own save doesn't end its long poll; anyone else's change does", async () => {
+  const f = await files("poll", { "one.md": "One two three.", "two.md": "One two four." });
+  await s.slipway("copy", "new", "poll", "--file", f("one.md"));
+  const url = "items/poll", save = (text: string, query = "") => page("PUT", `${url}/draft${query}`, { base: 1, text, held: true });
+  const has = (await page("GET", `${url}?have=`)).json;
+  const poll = (query: string, since = has.updated) => {
+    const p: { done: boolean; reply: Promise<Reply> } = { done: false, reply: page("GET", `${url}?wait=20&since=${since}${query}`).then((r) => ((p.done = true), r.json)) };
+    return p;
+  };
+  const beat = () => new Promise((r) => setTimeout(r, 300));
+  const mine = poll(`&tab=a&have=${has.version}`), other = poll(`&tab=b&have=${has.version}`), app = poll("");
+  await beat();
+  const last = (await save("One two three!", `?tab=a&have=${has.version}`)).json;
+  const seen = await other.reply;
+  assert.deepEqual([seen.same, seen.updated, seen.draft.text], [true, last.updated, "One two three!"]);
+  assert.equal((await app.reply).revisions.length, 1, "an older page or the app hears of it as before, in full");
+  await beat();
+  assert.equal(mine.done, false);
+  await save("One two three?"); // the app's
+  assert.equal((await mine.reply).draft.text, "One two three?");
+
+  const again = poll(`&tab=a&have=${has.version}`, (await item("poll")).updated);
+  await beat();
+  await save("One two three.", `?tab=a&have=${has.version}`);
+  await s.slipway("copy", "revise", "poll", "--file", f("two.md"));
+  assert.equal((await again.reply).revisions.length, 2);
+  // Every save has its own `updated`, however fast they come: the poll goes by it.
+  const quick = await Promise.all(Array.from({ length: 40 }, (_, i) => page("PUT", `${url}/draft`, { base: 2, text: `One ${i}`, held: true })));
+  assert.equal(new Set(quick.map((r) => r.json.updated)).size, 40);
+});
+
+test("the page keeps to the item chosen while it loads, and never mixes in a late reply", async () => {
+  const html = readFileSync(new URL("../src/copy.html", import.meta.url), "utf8");
+  const part = (from: string, to: string) => html.slice(html.indexOf(from), html.indexOf(to));
+  const asked: { route: string; reply: (v: unknown) => void; fail: (err: Error) => void }[] = [], every: (() => void)[] = [];
+  const nothing = () => {};
+  const p = vm.createContext({
+    api: (_method: string, route: string) => new Promise((reply, fail) => asked.push({ route, reply, fail })),
+    setInterval: (fn: () => void) => every.push(fn), document: { hidden: false, addEventListener: nothing }, window: { scrollTo: nothing }, history: { replaceState: nothing },
+    enc: encodeURIComponent, collect: () => ({ text: "typed" }), clearTimeout, closePop: nothing, hideBubble: nothing, clearFocus: nothing, refresh: nothing, renderDock: nothing, toast: nothing,
+  });
+  vm.runInContext(
+    `let list = [], item = null, playing = null, feed = false, pollToken = 0, loading = null, dirty = false, saving = null, saveTimer = null; const tab = "t", receive = (v) => { item = v; };` +
+      part("async function save()", "// The server's state of the active item.") + part("// ---------- Choosing and following", "// ---------- Marking up"),
+    p,
+  );
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  const answer = async (route: string, v: unknown) => {
+    const at = asked.findIndex((a) => a.route.startsWith(route));
+    assert.ok(at >= 0, `asked for ${route}`);
+    asked.splice(at, 1)[0].reply(v);
+    await tick();
+  };
+  vm.runInContext(`select("slow")`, p);
+  await tick();
+  every[0](); // the list, polled while "slow" is on its way
+  await answer("items", { id: "slow", version: "1", updated: "u1", revisions: [1] }); // the item, asked for first
+  assert.equal(vm.runInContext("item.id", p), "slow");
+  vm.runInContext(`select("slower")`, p);
+  await tick();
+  asked.splice(0, asked.length - 1); // the old item's long poll, and the list
+  every[0]();
+  const listAt = asked.findIndex((a) => a.route === "items");
+  asked.splice(listAt, 1)[0].reply([{ id: "first" }, { id: "slower" }]);
+  await tick();
+  assert.ok(!asked.some((a) => a.route.startsWith("items/first")), "the list doesn't choose another");
+  vm.runInContext(`select("last")`, p);
+  await tick();
+  await answer("items/last", { id: "last", version: "1", updated: "u1", revisions: [1] });
+  await answer("items/slower", { id: "slower", version: "1", updated: "u1", revisions: [1] });
+  assert.equal(vm.runInContext("item.id", p), "last", "the last one chosen wins");
+
+  // A reply for the version it has is put together; one for a version it's past fetches the item whole.
+  assert.deepEqual({ ...(await vm.runInContext(`whole({ id: "last", version: "1", same: true, updated: "u2" })`, p)) }, { id: "last", version: "1", updated: "u2", revisions: [1] });
+  const late = vm.runInContext(`item.version = "2"; whole({ id: "last", version: "1", same: true, updated: "u2" })`, p);
+  await tick();
+  const fresh = { id: "last", version: "2", updated: "u3", revisions: [1, 2] };
+  await answer("items/last?have=", fresh).catch(() => assert.fail("the item is fetched whole"));
+  assert.equal(await late, fresh);
+
+  // A save refused for a newer revision, whose reload fails too: what's on screen stays, to be saved again.
+  asked.length = 0;
+  const refused = vm.runInContext("dirty = true; save()", p);
+  await tick();
+  assert.match(asked[0].route, /^items\/last\/draft\?tab=t&have=2$/);
+  asked.shift()!.fail(Object.assign(new Error("revision 2 is the newest now; reload"), { status: 409 }));
+  await tick();
+  asked.shift()!.fail(new Error("offline"));
+  await refused;
+  assert.equal(vm.runInContext("dirty && item.updated", p), "u1");
 });
