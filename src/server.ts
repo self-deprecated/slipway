@@ -13,7 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { ClerkVerifier } from "./clerk.ts";
 import { config } from "./config.ts";
 import { HttpError } from "./errors.ts";
-import { fileEtag, hashLargeFiles, type LargeHashes, matchesEtag } from "./etag.ts";
+import { fileEtag, forgetHashes, hashLargeFiles, isFinal, type LargeHashes, lastModified, matchesEtag, sameDirectories } from "./etag.ts";
 import {
   addNote,
   deleteNote,
@@ -799,6 +799,7 @@ async function activate(name: string, releaseDir: string) {
   const tmpLink = path.join(appDir(name), `current.${randomBytes(4).toString("hex")}.tmp`);
   await symlink(path.relative(appDir(name), releaseDir), tmpLink);
   await rename(tmpLink, currentDir(name));
+  forgetHashes(appDir(name), releaseDir);
   if (previous) {
     await drain(previous);
     await stopEntry(previous);
@@ -826,6 +827,7 @@ async function removeApp(name: string) {
   await stop(name);
   // Notes are written under their own lock; none may land in a directory being removed.
   await feedbackLock(name, () => rm(appDir(name), { recursive: true, force: true }));
+  forgetHashes(appDir(name));
   // A request may have lazily started the app while it was being removed.
   await starting.get(name)?.catch(() => {});
   await stop(name);
@@ -1123,6 +1125,8 @@ async function listApps() {
 // --- request handling ----------------------------------------------------
 
 async function serveStatic(name: string, req: http.IncomingMessage, res: http.ServerResponse) {
+  // Before finding the release: if another one goes live in between, its files get the older time.
+  const live = await lstat(currentDir(name));
   const root = await realpath(currentDir(name));
   let url: URL;
   let pathname: string;
@@ -1160,20 +1164,35 @@ async function serveStatic(name: string, req: http.IncomingMessage, res: http.Se
     hit = await resolve(path.join(root, "index.html")); // SPA fallback
   }
   if (!hit?.stat.isFile()) return notFound();
-  const etag = await fileEtag(hit.file, hit.stat, () => readLargeHashes(name, path.basename(root)));
-  await sendFile(req, res, hit.file, hit.stat, etag, MIME[path.extname(hit.file).toLowerCase()] ?? "application/octet-stream");
+  const { file, stat: info } = hit;
+  const modified = lastModified(Math.max(live.ctimeMs, info.ctimeMs));
+  const version: Version = {
+    etag: await fileEtag(file, info, () => readLargeHashes(name, path.basename(root))),
+    modified,
+    // Not for fallbacks and symlinks: they can lead to another file without that file changing.
+    datable: async () =>
+      isFinal(modified) && [target, path.join(target, "index.html")].includes(file) && (await sameDirectories(file, root, modified)),
+  };
+  await sendFile(req, res, file, info.size, version, MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream");
 }
 
+// What a file is validated by. `datable`: whether an equal If-Modified-Since proves the same content.
+type Version = { etag: string; modified: Date; datable: () => Promise<boolean> };
+
 // Yay/Nay and Copy media are named by a hash of their content.
-const mediaEtag = (file: string, size: number) => `"${path.parse(file).name}-${size.toString(16)}"`;
+const mediaVersion = (file: string, { size, mtime }: { size: number; mtime: Date }): Version => ({
+  etag: `"${path.parse(file).name}-${size.toString(16)}"`,
+  modified: mtime,
+  datable: async () => true,
+});
 
 // A file with validators and single byte ranges (what video players, iOS Safari's too, need).
 async function sendFile(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   file: string,
-  { size, mtime }: { size: number; mtime: Date },
-  etag: string,
+  size: number,
+  { etag, modified, datable }: Version,
   contentType: string,
   cacheControl = "no-cache",
 ) {
@@ -1181,13 +1200,14 @@ async function sendFile(
     "content-type": contentType,
     "cache-control": cacheControl,
     etag,
-    "last-modified": mtime.toUTCString(),
+    "last-modified": modified.toUTCString(),
     "accept-ranges": "bytes",
   };
-  // If-Modified-Since is ignored: the time comes from the uploaded tar, so a rollback can bring
-  // back an older one, and different contents can share one.
   const match = req.headers["if-none-match"];
-  if (match && matchesEtag(match, etag)) {
+  const since = req.headers["if-modified-since"];
+  // Only the very time that was sent counts: after a rollback, a later one is no proof.
+  const sameTime = !!since && Date.parse(since) === Math.floor(modified.getTime() / 1000) * 1000;
+  if (match !== undefined ? matchesEtag(match, etag) : sameTime && (await datable())) {
     res.writeHead(304, headers);
     return res.end();
   }
@@ -1790,7 +1810,7 @@ async function handleYaynay(req: http.IncomingMessage, res: http.ServerResponse,
     const file = yaynay.mediaFile(batch, id);
     const found = file && (await stat(file).catch(() => null));
     if (!found) throw new HttpError(404, `no media ${id} in batch ${batch}`);
-    return sendFile(req, res, file, found, mediaEtag(file, found.size), yaynay.MEDIA_TYPES[path.extname(file)], "private, max-age=86400");
+    return sendFile(req, res, file, found.size, mediaVersion(file, found), yaynay.MEDIA_TYPES[path.extname(file)], "private, max-age=86400");
   }
   if (action === "send" && !id && method === "POST") {
     await yaynayLock(batch, () => yaynay.markSent(batch));
@@ -2008,7 +2028,7 @@ async function handleCopy(req: http.IncomingMessage, res: http.ServerResponse, a
     const found = copy.mediaFile(id, file);
     const info = found && (await stat(found).catch(() => null));
     if (!info) throw new HttpError(404, `no media ${file} in copy ${id}`);
-    return sendFile(req, res, found, info, mediaEtag(found, info.size), yaynay.MEDIA_TYPES[path.extname(found)], "private, max-age=86400");
+    return sendFile(req, res, found, info.size, mediaVersion(found, info), yaynay.MEDIA_TYPES[path.extname(found)], "private, max-age=86400");
   }
   if (action === "revisions" && method === "POST") {
     agentOnly();

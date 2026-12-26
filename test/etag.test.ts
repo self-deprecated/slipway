@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { mock, test } from "node:test";
-import { fileEtag, hashLargeFiles, LARGE_FILE_BYTES } from "../src/etag.ts";
+import { fileEtag, forgetHashes, hashLargeFiles, LARGE_FILE_BYTES } from "../src/etag.ts";
 import { useServer } from "./helpers.ts";
 
 const s = useServer();
@@ -102,10 +102,46 @@ test("validators work with proxies' weak tags, HEAD and ranges", async () => {
   const part = await s.get("heads.localhost", "/a.txt", { range: "bytes=2-5", "if-range": tag });
   assert.deepEqual([head.status, head.body, head.headers["content-length"]], [200, "", "10"]);
   assert.deepEqual([part.status, part.body], [206, "2345"]);
-  for (const name of ["etag", "last-modified", "cache-control", "content-type", "accept-ranges"]) {
-    for (const res of [head, cached, part]) assert.equal(res.headers[name], full.headers[name], name);
+  for (const res of [head, cached, part]) {
+    for (const name of ["etag", "cache-control", "content-type", "accept-ranges"]) assert.equal(res.headers[name], full.headers[name], name);
+    assert.ok(res.headers["last-modified"]);
   }
   assert.equal((await s.get("heads.localhost", "/a.txt", { range: "bytes=2-5", "if-range": `W/${tag}` })).status, 200);
+});
+
+test("a client that only knows the time gets a 304 while the same content stays live", async () => {
+  await deploy("dated", { "index.html": "old", "a.js": "same" }, 1_700_000_000);
+  const settle = () => new Promise((r) => setTimeout(r, 3100)); // the time is final once its second has passed
+  const time = async () => (await s.get("dated.localhost", "/")).headers["last-modified"]!;
+  const since = (modified: string, file = "/") => s.get("dated.localhost", file, { "if-modified-since": modified });
+  const early = await time();
+  assert.equal((await since(early)).status, 200, "another release could still go live in the same second");
+  await settle();
+  const old = await time();
+  assert.ok(Math.abs(Date.parse(old) - Date.now()) < 60_000, "when it went live, not what the tar says");
+  assert.equal((await since(old)).status, 304);
+  assert.equal((await since(new Date(Date.now() + 60_000).toUTCString())).status, 200, "a later time proves nothing");
+
+  await deploy("dated", { "index.html": "new", "a.js": "same" }, 1_700_000_000);
+  assert.equal((await since(old)).body, "new");
+  await settle();
+  const latest = await time();
+  await s.slipway("rollback", "dated");
+  await settle();
+  for (const modified of [old, latest]) assert.equal((await since(modified)).body, "old");
+
+  // Files that move with their directory keep their own times.
+  const root = await live("dated");
+  await mkdir(path.join(root, "x"));
+  await writeFile(path.join(root, "x", "f.txt"), "one");
+  await mkdir(path.join(root, "y"));
+  await writeFile(path.join(root, "y", "f.txt"), "two");
+  await settle();
+  const moved = (await s.get("dated.localhost", "/x/f.txt")).headers["last-modified"]!;
+  assert.equal((await since(moved, "/x/f.txt")).status, 304);
+  await rename(path.join(root, "x"), path.join(root, "z"));
+  await rename(path.join(root, "y"), path.join(root, "x"));
+  assert.equal((await since(moved, "/x/f.txt")).body, "two");
 });
 
 test("a file is read once for many requests, and again only when it changes", async () => {
@@ -114,7 +150,7 @@ test("a file is read once for many requests, and again only when it changes", as
   const file = path.join(dir, "app.js");
   await writeFile(file, "content");
   const none = async () => ({});
-  const reads = mock.method(fs, "createReadStream").mock;
+  const reads = mock.method(fs.promises, "open").mock;
   const now = Date.now;
   syncBuiltinESMExports();
   try {
@@ -128,6 +164,14 @@ test("a file is read once for many requests, and again only when it changes", as
     Date.now = () => now() + 10_000;
     for (let i = 0; i < 5; i++) assert.equal(await fileEtag(file, info, none), tags[0]);
     assert.equal(reads.callCount(), 3);
+
+    // The hashes of releases that are no longer live are dropped, those of the live one stay.
+    forgetHashes(path.dirname(dir), dir);
+    await fileEtag(file, info, none);
+    assert.equal(reads.callCount(), 3);
+    forgetHashes(path.dirname(dir), path.join(dir, "other"));
+    await fileEtag(file, info, none);
+    assert.equal(reads.callCount(), 4);
 
     // Changed between reading its size and reading its content: not the tag of the new content.
     await writeFile(file, "content, and more");
