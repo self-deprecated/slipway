@@ -16,6 +16,7 @@ const SETTLED_MS = 2000;
 // Identifies one version of a file on disk. Modification times come from the uploaded tar, so
 // two versions can share one; nobody can set the change time (ctime).
 const versionOf = (s: Stats) => `${s.ino}-${s.size}-${s.mtimeMs}-${s.ctimeMs}`;
+const settled = (s: Stats) => Date.now() - s.ctimeMs > SETTLED_MS;
 
 // Reads into one buffer, no larger than the file: a stream takes 64 KB for each small file.
 async function hashFile(file: string, size: number) {
@@ -52,12 +53,12 @@ async function smallFileHash(file: string, info: Stats) {
   const key = `${file} ${version}`;
   let hash = pending.get(key);
   if (!hash) {
-    const settled = Date.now() - info.ctimeMs > SETTLED_MS;
+    const keep = settled(info);
     hash = hashVersion(file, info)
       .catch(() => null)
       .then((made) => {
         pending.delete(key);
-        if (made && settled) {
+        if (made && keep) {
           remembered.delete(file);
           remembered.set(file, `${made} ${version}`);
           if (remembered.size > REMEMBERED_FILES) remembered.delete(remembered.keys().next().value!);
@@ -93,11 +94,13 @@ export async function hashLargeFiles(dir: string): Promise<LargeHashes> {
   return hashes;
 }
 
-/** A file's ETag. Without a known hash (a large file changed since its deploy, say) it is a weak
- * one that only matches this very version of the file. */
+/** A file's ETag. Without a known hash (a large file deployed before there were any, or changed
+ * since) it stands for this very version of the file. That is a strong tag too, which players
+ * need to resume a video, unless the file was written just now. */
 export async function fileEtag(file: string, info: Stats, largeHashes: () => Promise<LargeHashes>): Promise<string> {
   const hash = info.size > LARGE_FILE_BYTES ? (await largeHashes())[versionOf(info)] : await smallFileHash(file, info);
-  return hash ? `"${hash}"` : `W/"${createHash("sha256").update(file + versionOf(info)).digest("base64url")}"`;
+  if (hash) return `"${hash}"`;
+  return `${settled(info) ? "" : "W/"}"v.${createHash("sha256").update(file + versionOf(info)).digest("base64url")}"`;
 }
 
 /** If-None-Match ignores the weak mark, which a proxy may have added. */

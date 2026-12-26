@@ -173,8 +173,8 @@ async function browse(app: string, seed: number, counts: Record<string, number>,
     } else {
       assert.equal(res.status, 200, what);
       assert.ok(res.body.equals(disk), `old bytes: ${what}`);
-      // A large file edited since its deploy has no hash, only a weak tag for that version.
-      const hashed = [a?.etag, res.headers.etag].every((tag) => tag?.startsWith('"'));
+      // A large file edited since its deploy has no hash, only a tag for that version.
+      const hashed = [a?.etag, res.headers.etag].every((tag) => tag && !tag.includes('"v.'));
       if (["etag", "weak", "both"].includes(mode)) assert.ok(!same || !hashed, `sent again for nothing: ${what}`);
       remember(url, res);
     }

@@ -86,6 +86,10 @@ test("large files get their hash at deploy, and a safe tag if they change later"
   assert.equal((await get({ ...range, "if-range": tag })).status, 200, "a range of the old bytes");
   assert.equal((await get({ ...range, "if-range": weak })).status, 200, "a weak tag is no promise of the same bytes");
   assert.equal((await get(range)).body, "bb");
+  await new Promise((r) => setTimeout(r, 2100));
+  const strong = await etag("big", "/clip.mp4");
+  assert.match(strong, /^"v\./, "no hash, but this very version of the file");
+  assert.equal((await get({ ...range, "if-range": strong })).status, 206, "so a video can be resumed");
 });
 
 test("validators work with proxies' weak tags, HEAD and ranges", async () => {
@@ -176,7 +180,7 @@ test("a file is read once for many requests, and again only when it changes", as
     // Changed between reading its size and reading its content: not the tag of the new content.
     await writeFile(file, "content, and more");
     const stale = await fileEtag(path.join(dir, ".", "app.js"), { ...info, size: 6 } as fs.Stats, none);
-    assert.match(stale, /^W\//);
+    assert.match(stale, /^"v\./);
     assert.notEqual(await fileEtag(file, await stat(file), none), stale);
   } finally {
     Date.now = now;
