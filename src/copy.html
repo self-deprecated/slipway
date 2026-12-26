@@ -526,11 +526,13 @@ function play(root, segs, n, done) {
 }
 
 // ---------- State ----------
+let asks = 0;           // counts requests, so `receive` can tell a late reply
 const api = async (method, route, body) => {
+  const asked = ++asks;
   const res = await fetch(`/copy/api/${route}`, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || `${res.status}`), { status: res.status });
-  return data;
+  return Object.assign(data, { asked });
 };
 const enc = encodeURIComponent;
 
@@ -542,7 +544,7 @@ let notes = new Map();  // id → { kind: comment | chip | note, text, state: dr
 let viewN = 0;          // the revision on screen
 let playing = null;     // skips the animation
 let showChanges = true, feed = false, held = false;
-let dirty = false, saveTimer = null, saving = null, lastRange = null, kfocus = null, approveArmed = 0, pollToken = 0, loading = null;
+let dirty = false, saveTimer = null, saving = null, lastRange = null, kfocus = null, approveArmed = 0, pollToken = 0, loading = null, shownAt = 0;
 const tab = uid();      // names this page to the server, so its own saves don't end its long poll
 const segsCache = new Map();
 
@@ -670,10 +672,16 @@ async function whole(v) {
   return api("GET", `items/${enc(v.id)}?have=`);
 }
 
+// Replies can come out of order. One asked for before the state on screen came, and no newer than it, has
+// nothing to tell. One asked for since is what the server has now, even if older (restored from a backup).
+const late = (v) => item?.id === v.id && v.asked < shownAt && v.updated <= item.updated;
+
 // The server's state of the active item. Only a new revision, a round going or coming back, or an
 // approval redraws the text; anything else (a save coming back, a delivery) leaves the editor alone.
 function receive(v, force) {
   const before = item;
+  if (late(v)) return;
+  shownAt = ++asks;
   item = v;
   list = list.map((o) => (o.id === v.id ? { ...o, revision: latest().n, by: latest().by, unseen: v.unseen, withAgent: !!v.round, approved: v.approved, waiting: v.outbox.map((m) => m.kind) } : o));
   if (!force && before && before.id === v.id && shape(before) === shape(v) && ed) { renderDock(); renderItems(); return; }
@@ -696,7 +704,7 @@ function receive(v, force) {
 function reveal() {
   const last = latest(), segs = segsFor(last.n);
   viewN = last.n;
-  const mark = () => api("POST", `items/${enc(item.id)}/seen?${known()}`, { revision: last.n }).then((v) => { if (item?.id === v.id) { item.unseen = v.unseen; item.seen = v.seen; renderItems(); } }, () => {});
+  const mark = () => api("POST", `items/${enc(item.id)}/seen?${known()}`, { revision: last.n }).then((v) => { if (item?.id === v.id && !late(v)) { item.unseen = v.unseen; item.seen = v.seen; renderItems(); } }, () => {});
   if (!segs) { item.unseen = false; mark(); return refresh(); }
   closePop(); clearFocus();
   playing = () => {};
