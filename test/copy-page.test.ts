@@ -15,7 +15,7 @@ const TEXT = "One two three four.\n\nFive six seven eight.";
 const call = async (method: string, route: string, body?: unknown, agent = false) => {
   const r = await s.request("localhost", `${agent ? "/api/copy" : "/copy/api"}/${route}`, {
     method,
-    headers: { "content-type": "application/json", ...(agent ? { authorization: "Bearer tok" } : {}) },
+    headers: { "content-type": "application/json", connection: "close", ...(agent ? { authorization: "Bearer tok" } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: r.status, json: JSON.parse(r.body) as Data };

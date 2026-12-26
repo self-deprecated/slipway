@@ -241,7 +241,8 @@ export async function openCopyPage(html: string, request: Request, id: string) {
     async fetch(url: string, opts: { method: string; headers: Record<string, string>; body?: string }) {
       const fate = page.fate({ method: opts.method, route: url.replace("/copy/api/", "") });
       if (fate === "offline") throw new TypeError("offline");
-      const res = await request("localhost", url, opts);
+      // A connection of its own: the server closes idle ones after 5 s, which a slow machine can run into.
+      const res = await request("localhost", url, { ...opts, headers: { ...opts.headers, connection: "close" } });
       if (fate === "lost") throw new TypeError("the connection dropped");
       await fate;
       return { ok: res.status < 400, status: res.status, json: async () => JSON.parse(res.body) };
