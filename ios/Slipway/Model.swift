@@ -406,8 +406,7 @@ final class AppModel {
     var tab: AppTab = .inbox
     /// The Yay/Nay batch a notification's tap asked for: its cards come first.
     var yaynayBatch: String?
-    /// Every server's copy, the newest first (CopyView.swift). Servers without Copy (Slipway Cloud, older
-    /// self-hosted ones) have none.
+    /// Every server's copy, the newest first (CopyView.swift). Older self-hosted servers may have none.
     var copyItems: [CopyOverview] = []
     /// The Copy tab's navigation stack: a push's tap replaces it with that piece of copy.
     var copyPath: [CopyRoute] = []

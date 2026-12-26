@@ -105,6 +105,25 @@ Slipway automatically detects common build outputs:
 
 ## Workflows
 
+### Replies to coding sessions
+
+The CLI defaults to Slipway Cloud. Use `slipway login` with the same account as the phone app. Any agent can collect replies with `slipway yaynay wait` or `slipway copy wait`.
+
+For automatic replies, [install Switchyard and configure a local policy](docs/self-hosting.md#standalone-coding-sessions) on the machine running the agent. Enable only the agents and folders you want to receive follow-ups. Run the connector there in another terminal or as a user service.
+
+```bash
+slipway connect
+```
+
+Use `slipway sessions t3 --json` to find the exact session ID, then pass it to the review command.
+
+```bash
+slipway yaynay push --question "Use the shorter headline?" --thread 't3:<id>'
+slipway copy new introduction --file intro.md --thread 'codex:<id>'
+```
+
+Cloudflare stores the reviews and issues opaque routing IDs. Session IDs stay on the submitting computer. The connector uses the same Slipway login as the submission and acknowledges each reply after Switchyard confirms delivery. An offline connector can catch up when restarted. Use `slipway connect --once` to check for pending replies once. Keep the same login for open reviews. An independent login has separate delivery routes.
+
 ### Visual markup & review notes
 
 Review deploys on iPhone or iPad, tap any element (including SVG diagrams), dictate or type a note, and tap **Send updates**. Your agent pulls the structured notes and outlined screenshots right back into its loop:
@@ -154,8 +173,10 @@ Teach Claude Code, Codex, or any skill-aware coding agent how to deploy previews
 slipway deploy [dir] [--name <name>] [-m "<message>"] [--look-at /path] [--preview] [--ttl 7d] [--start "<cmd>"]
 slipway detect | list | info | open | qr | logs [-f] | releases | rollback [--with-data] | restart | rm
 slipway feedback <name> [done <id>...] [--wait [--timeout 30m]] [--images <dir>]
-slipway yaynay push --file cards.json | wait <batch> | stats | list | rm <batch>
-slipway copy new <id> --file post.md [--platform linkedin|x|plain] | revise <id> --file post.md | show | wait | list | rm
+slipway sessions <agent> [--json]
+slipway connect [--once]
+slipway yaynay push --file cards.json [--thread <id>] | wait <batch> | stats | list | rm <batch>
+slipway copy new <id> --file post.md [--platform linkedin|x|plain] [--thread <id>] | revise <id> --file post.md | show | wait | list | rm
 slipway share <name> [--ttl 7d] [--revoke <id>]
 slipway pair | people [rm <id>]
 slipway env <name> [set --file .env | unset KEY] | access <name> <who> | pin <name>
@@ -209,7 +230,7 @@ npm run build          # Compile dist/ for npm distribution
 
 # Run a local server and deploy a test site:
 bin/slipway serve &
-bin/slipway deploy some/dir --name demo   # → http://demo.localhost:4780
+SLIPWAY_URL=http://127.0.0.1:4780 bin/slipway deploy some/dir --name demo   # → http://demo.localhost:4780
 ```
 
 For Slipway Cloud (`cloud/`):

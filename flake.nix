@@ -42,7 +42,7 @@
       slipway = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
       src = pkgs.lib.fileset.toSource {
         root = ./.;
-        fileset = pkgs.lib.fileset.unions [./src ./test ./skill ./tsconfig.json ./package.json];
+        fileset = pkgs.lib.fileset.unions [./src ./test ./skill ./scripts/strip-types.mjs ./tsconfig.json ./package.json];
       };
     in {
       # The suite needs no npm packages; it runs the packaged CLI on loopback.
