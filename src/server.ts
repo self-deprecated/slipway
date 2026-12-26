@@ -18,20 +18,18 @@ import {
   countNotes,
   deleteNote,
   editNote,
+  forgetCounts,
   imageFile,
   inState,
   dropDrafts,
   markDone,
   markSeen,
   type NoteState,
-  notesFile,
-  parseSeen,
   readNotes,
-  seenFile,
+  readSeen,
   send,
   visibleTo,
 } from "./feedback.ts";
-import { keepOnly, readCached } from "./filecache.ts";
 import { type Access, isOwner, mayView, PROXY_HEADER, type Viewer, viewerOf } from "./identity.ts";
 import { addPerson, newCode, readPeople, redeem, removePerson } from "./people.ts";
 import { addDevice, type Notification, pushAll, removeDevice, removeDevices } from "./push.ts";
@@ -110,11 +108,9 @@ const currentDir = (name: string) => path.join(appDir(name), "current");
 export const appUrl = (name: string) => `${config.publicScheme}://${name}.${config.domain}${config.publicPort}`;
 
 // The manifest of a release directory, or of the live release.
-const manifestFile = (dir: string) => path.join(dir, "slipway.json");
-const readManifest = async (dir: string) => parseManifest(await readFile(manifestFile(dir), "utf8").catch(() => undefined));
-function parseManifest(text: string | undefined): Manifest {
+async function readManifest(dir: string): Promise<Manifest> {
   try {
-    return JSON.parse(text!);
+    return JSON.parse(await readFile(path.join(dir, "slipway.json"), "utf8"));
   } catch {
     return {};
   }
@@ -213,8 +209,9 @@ const matches = (pattern: string, name: string) =>
 const metaFile = (name: string) => path.join(appDir(name), "meta.json");
 // `expiresAt`: when the app is removed (previews, --ttl); a deploy with a TTL extends it.
 type Meta = { createdBy?: string; tokenId?: string; access?: Access; expiresAt?: string };
-const parseMeta = (text = "{}"): Meta => JSON.parse(text);
-const readMeta = async (name: string) => parseMeta(await readFile(metaFile(name), "utf8").catch(() => undefined));
+async function readMeta(name: string): Promise<Meta> {
+  return JSON.parse(await readFile(metaFile(name), "utf8").catch(() => "{}"));
+}
 // Every request reads it, so it's replaced atomically.
 async function updateMeta(name: string, change: Meta) {
   const tmp = `${metaFile(name)}.${randomBytes(4).toString("hex")}.tmp`;
@@ -222,11 +219,10 @@ async function updateMeta(name: string, change: Meta) {
   await rename(tmp, metaFile(name));
 }
 
-// `meta`: the app's metadata, when the caller of this has just read it.
-async function mayUse(caller: Caller, name: string, meta?: Meta): Promise<boolean> {
+async function mayUse(caller: Caller, name: string): Promise<boolean> {
   if (caller.owner || caller.person) return true;
   if (caller.apps && !matches(caller.apps, name)) return false;
-  const { tokenId } = meta ?? (await readMeta(name));
+  const { tokenId } = await readMeta(name);
   return tokenId === undefined || tokenId === caller.id;
 }
 
@@ -827,6 +823,7 @@ async function removeApp(name: string) {
   await stop(name);
   // Notes are written under their own lock; none may land in a directory being removed.
   await feedbackLock(name, () => rm(appDir(name), { recursive: true, force: true }));
+  forgetCounts(feedbackDir(name));
   // A request may have lazily started the app while it was being removed.
   await starting.get(name)?.catch(() => {});
   await stop(name);
@@ -978,11 +975,9 @@ function parseReleaseMeta(header: string | string[] | undefined, by: string): Re
   }
 }
 
-const readReleaseMeta = async (name: string, id: string) =>
-  parseStoredReleaseMeta(await readFile(releaseMetaFile(name, id), "utf8").catch(() => undefined));
-function parseStoredReleaseMeta(text: string | undefined): ReleaseMeta {
+async function readReleaseMeta(name: string, id: string): Promise<ReleaseMeta> {
   try {
-    return cleanReleaseMeta(JSON.parse(text!));
+    return cleanReleaseMeta(JSON.parse(await readFile(releaseMetaFile(name, id), "utf8")));
   } catch {
     return {};
   }
@@ -1091,49 +1086,30 @@ async function followLog(name: string, res: http.ServerResponse) {
   res.on("close", () => clearInterval(timer));
 }
 
-// Like Promise.all over `items`, but a few at a time: file reads share four threads with every
-// other request, and open files are limited.
-async function mapSome<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = [];
-  let next = 0;
-  const work = async () => {
-    while (next < items.length) {
-      const i = next++;
-      results[i] = await fn(items[i]);
-    }
-  };
-  await Promise.all(Array.from({ length: 8 }, work));
-  return results;
-}
-
-// Every app, or only those `caller` may use, by name.
-async function listApps(caller?: Caller) {
+async function listApps() {
   const dir = path.join(config.home, "apps");
   const names = existsSync(dir) ? (await readdir(dir)).filter((n) => NAME_RE.test(n)).sort() : [];
-  keepOnly(names);
-  const apps = await mapSome(names, async (name) => {
-    const releaseDir = await realpath(currentDir(name)).catch(() => null);
-    if (!releaseDir) return [];
-    const release = path.basename(releaseDir);
-    const [meta, manifest, releaseMeta] = await Promise.all([
-      readCached(name, "meta", metaFile(name), parseMeta),
-      readCached(name, "manifest", manifestFile(releaseDir), parseManifest),
-      readCached(name, "release", releaseMetaFile(name, release), parseStoredReleaseMeta),
-    ]);
-    if (caller && !(await mayUse(caller, name, meta))) return [];
-    const app = {
-      name,
-      url: appUrl(name),
-      kind: manifest.start ? "process" : "static",
-      status: manifest.start ? appStatus(name) : undefined,
-      access: meta.access ?? "tailnet",
-      expiresAt: meta.expiresAt,
-      release: { id: release, ...releaseMeta },
-      updated: releaseTime(release),
-    };
-    return [app];
-  });
-  return apps.flat();
+  const apps = [];
+  // A few at a time: file reads share four threads with every other request.
+  for (let i = 0; i < names.length; i += 8) apps.push(...(await Promise.all(names.slice(i, i + 8).map(listApp))));
+  return apps.filter((a) => a !== null);
+}
+
+async function listApp(name: string) {
+  const dir = await realpath(currentDir(name)).catch(() => null);
+  if (!dir) return null;
+  const release = path.basename(dir);
+  const [manifest, meta, releaseMeta] = await Promise.all([readManifest(dir), readMeta(name), readReleaseMeta(name, release)]);
+  return {
+    name,
+    url: appUrl(name),
+    kind: manifest.start ? "process" : "static",
+    status: manifest.start ? appStatus(name) : undefined,
+    access: meta.access ?? "tailnet",
+    expiresAt: meta.expiresAt,
+    release: { id: release, ...releaseMeta },
+    updated: releaseTime(release),
+  };
 }
 
 // --- request handling ----------------------------------------------------
@@ -1367,7 +1343,9 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, to
   }
   if (resource !== "apps") return json(res, 404, { error: "not found" });
   if (!name && req.method === "GET") {
-    return json(res, 200, await listApps(caller));
+    const apps = await listApps();
+    const usable = await Promise.all(apps.map((a) => mayUse(caller, a.name)));
+    return json(res, 200, apps.filter((_, i) => usable[i]));
   }
   if (!name || !NAME_RE.test(name)) return json(res, 400, { error: "app names must be lowercase letters, digits and dashes" });
   if (caller.apps && !matches(caller.apps, name)) {
@@ -1456,17 +1434,20 @@ function personMay(resource: string, method: string, name?: string, action?: str
 // Every app with its latest release, newest first, whether the caller has opened that release
 // yet, and how many of its notes are drafts and how many wait for an agent.
 async function inbox(caller: Caller) {
-  const { person } = caller;
-  const rows = await mapSome(await listApps(caller), async (app) => {
-    const dir = feedbackDir(app.name);
-    const notes = await readCached(app.name, "notes", notesFile(dir), (text = "[]") => countNotes(JSON.parse(text)));
-    const seen = person && (await readCached(app.name, "seen", seenFile(dir), parseSeen))[person];
-    return {
-      ...app,
-      unseen: !!person && seen !== app.release.id,
-      notes: { draft: (person && notes.drafts[person]) || 0, sent: notes.sent }, // drafts: the caller's own
-    };
-  });
+  const all = await listApps();
+  const usable = await Promise.all(all.map((a) => mayUse(caller, a.name)));
+  const apps = all.filter((_, i) => usable[i]);
+  const rows = await Promise.all(
+    apps.map(async (app) => {
+      const notes = await countNotes(feedbackDir(app.name), caller.person);
+      const seen = caller.person ? (await readSeen(feedbackDir(app.name)))[caller.person] : undefined;
+      return {
+        ...app,
+        unseen: !!caller.person && seen !== app.release.id,
+        notes,
+      };
+    }),
+  );
   return rows.sort((a, b) => b.updated.localeCompare(a.updated));
 }
 

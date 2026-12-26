@@ -1,16 +1,14 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { chmod, readFile, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, readlink } from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
-import os from "node:os";
 import path from "node:path";
+import { after, suite, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { after, test } from "node:test";
+import { promisify } from "node:util";
 import { useServer } from "./helpers.ts";
-
-// The app list, the inbox and the dashboard keep what they read from each app's files. These
-// tests let everything be kept first, then check that nothing old or anyone else's is shown.
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwks = http.createServer((_req, res) => {
@@ -25,132 +23,143 @@ function session(sub: string) {
   return `${input}.${sign("RSA-SHA256", Buffer.from(input), privateKey).toString("base64url")}`;
 }
 
-const readsLog = path.join(os.tmpdir(), `slipway-reads-${process.pid}.log`);
-const s = useServer({
-  SLIPWAY_CLERK_ISSUER: iss,
-  SLIPWAY_SWEEP_SECONDS: "1",
-  READS_LOG: readsLog,
-  NODE_OPTIONS: `--import=${pathToFileURL(path.join(import.meta.dirname, "log-reads.ts"))}`,
-});
-
-const ana = session("user_ana");
-const ben = session("user_ben");
-let owner = "";
-let scoped = "";
-const inApp = (name: string, ...file: string[]) => path.join(s.env.SLIPWAY_HOME!, "apps", name, ...file);
-
-async function api(as: string, method: string, route: string, body?: unknown) {
-  const reply = await s.request("localhost", route, {
-    method,
-    headers: { authorization: `Bearer ${as}` },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  return { status: reply.status, json: JSON.parse(reply.body) };
-}
-const inbox = async (as: string): Promise<any[]> => (await api(as, "GET", "/api/inbox")).json;
-const listed = async (name: string) => (await api(owner, "GET", "/api/apps")).json.find((a: { name: string }) => a.name === name);
-const inInbox = async (as: string, name: string) => (await inbox(as)).find((a) => a.name === name);
-
-// Files are only kept once they have been left alone for three seconds.
-async function keepEverything() {
-  await new Promise((r) => setTimeout(r, 3200));
-  for (const as of [ana, ben, owner]) await inbox(as);
+// Repeatable: the seed is in every failure's message, and SEED runs it again.
+const seed = Number(process.env.SEED ?? Date.now() % 1e6);
+function randomFrom(state: number) {
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
 }
 
-async function setUp() {
-  owner = (await readFile(path.join(s.env.SLIPWAY_HOME!, "token"), "utf8")).trim();
-  scoped = (await api(owner, "POST", "/api/tokens", { name: "scoped", apps: "scoped-*" })).json.token;
-  for (const as of [ana, ben]) await api(as, "POST", "/api/pair", { code: JSON.parse(await s.slipway("pair", "--json")).code });
-  const site = await s.fixture("site", { "index.html": "hi" });
-  const deploy = (name: string, ...args: string[]) => s.slipway("deploy", site, "--name", name, "-m", "first", ...args);
-  const names = ["redeployed", "restricted", "noted", "opened", "removed", "edited", "broken", "scoped-app"];
-  await Promise.all([...names.map((n) => deploy(n)), deploy("pinned", "--ttl", "1h"), deploy("rolled")]);
-  await deploy("rolled");
-  await api(ana, "POST", "/api/apps/noted/feedback", { text: "one" });
-  await api(ana, "POST", "/api/apps/noted/feedback", { text: "two" });
-  await api(ben, "POST", "/api/apps/noted/feedback", { text: "three" });
-  await keepEverything();
-}
-after(() => rm(readsLog, { force: true }));
+type Who = { token: string; person?: string; id?: string; apps?: RegExp };
+const readJson = async (file: string, missing: unknown) => {
+  const text = await readFile(file, "utf8").catch(() => undefined);
+  return text === undefined ? missing : JSON.parse(text);
+};
 
-test("listing apps again reads none of their files, and shows each caller only their own", async () => {
-  await setUp();
-  await writeFile(readsLog, "");
-  assert.deepEqual((await inInbox(ana, "noted")).notes, { draft: 2, sent: 0 });
-  assert.deepEqual((await inInbox(ben, "noted")).notes, { draft: 1, sent: 0 });
-  assert.deepEqual((await inInbox(owner, "noted")).notes, { draft: 0, sent: 0 }); // agents never see drafts
-  assert.deepEqual((await inbox(scoped)).map((a) => a.name), []); // the owner made scoped-app
-  assert.equal((await api(owner, "GET", "/api/apps")).json.length, 10);
-  assert.match((await s.get("localhost", "/")).body, /redeployed/);
-  const read = (await readFile(readsLog, "utf8")).split("\n").filter((f) => f.includes("/apps/"));
-  assert.deepEqual(read, []);
-});
-
-test("every kind of change shows on the very next request", async () => {
-  const site = await s.fixture("site", { "index.html": "hi" });
-  await s.slipway("deploy", site, "--name", "redeployed", "-m", "second", "--start", "node -e 'require(`http`).createServer((q,r)=>r.end()).listen(process.env.PORT)'");
-  assert.equal((await listed("redeployed")).release.message, "second");
-  assert.equal((await listed("redeployed")).kind, "process");
-
-  const { release } = await listed("rolled");
-  await s.slipway("rollback", "rolled");
-  assert.ok((await listed("rolled")).release.id < release.id);
-
-  await api(owner, "PUT", "/api/apps/restricted/access", { access: ["ana@example.com"] });
-  assert.deepEqual((await listed("restricted")).access, ["ana@example.com"]);
-
-  assert.ok((await listed("pinned")).expiresAt);
-  await api(ana, "POST", "/api/apps/pinned/pin");
-  assert.equal((await listed("pinned")).expiresAt, undefined);
-
-  const opened = await inInbox(ana, "opened");
-  assert.equal(opened.unseen, true);
-  await api(ana, "POST", "/api/apps/opened/seen", { release: opened.release.id });
-  assert.equal((await inInbox(ana, "opened")).unseen, false);
-  assert.equal((await inInbox(ben, "opened")).unseen, true);
-
-  await api(ana, "POST", "/api/apps/noted/feedback/send");
-  assert.deepEqual((await inInbox(ana, "noted")).notes, { draft: 0, sent: 2 });
-  assert.deepEqual((await inInbox(ben, "noted")).notes, { draft: 1, sent: 2 });
-  const [{ id }] = (await api(owner, "GET", "/api/apps/noted/feedback")).json;
-  await api(owner, "POST", "/api/apps/noted/feedback/done", { ids: [id] });
-  assert.deepEqual((await inInbox(ana, "noted")).notes, { draft: 0, sent: 1 });
-
-  await s.slipway("rm", "removed");
-  assert.equal(await listed("removed"), undefined);
-
-  // Changed on disk by someone else, in place.
-  await writeFile(inApp("edited", "meta.json"), '{"access":"owners"}');
-  assert.equal((await listed("edited")).access, "owners");
-
-  // Removed by the sweep once it expires.
-  await s.slipway("deploy", site, "--name", "brief", "--ttl", "8s"); // here, so that it can't expire during another check
-  await keepEverything();
-  for (let i = 0; i < 100 && (await listed("brief")); i++) await new Promise((r) => setTimeout(r, 200));
-  assert.equal(await listed("brief"), undefined);
-});
-
-test("unreadable and half-written files behave as if nothing was kept", async () => {
-  const { id } = (await listed("broken")).release;
-  await writeFile(inApp("broken", "meta", `${id}.json`), '{"message":');
-  await writeFile(inApp("broken", "releases", id, "slipway.json"), '{"start":');
-  assert.deepEqual((await listed("broken")).release, { id });
-  assert.equal((await listed("broken")).kind, "static");
-
-  await writeFile(inApp("broken", "meta.json"), '{"access":"own');
-  assert.equal((await api(owner, "GET", "/api/apps")).status, 500);
-  await writeFile(inApp("broken", "meta.json"), '{"access":"owners"}');
-  assert.equal((await listed("broken")).access, "owners");
-  if (process.getuid?.() !== 0) {
-    await chmod(inApp("broken", "meta.json"), 0);
-    assert.equal((await listed("broken")).access, "tailnet");
-    await chmod(inApp("broken", "meta.json"), 0o644);
+// What someone's inbox should say, worked out from the files alone.
+async function expected(home: string, who: Who) {
+  const rows = [];
+  for (const name of await readdir(path.join(home, "apps"))) {
+    const dir = path.join(home, "apps", name);
+    const release = path.basename(await readlink(path.join(dir, "current")).catch(() => ""));
+    if (!release) continue;
+    const meta = await readJson(path.join(dir, "meta.json"), {});
+    if (who.apps && (!who.apps.test(name) || (meta.tokenId && meta.tokenId !== who.id))) continue;
+    const notes: any[] = await readJson(path.join(dir, "feedback", "notes.json"), []);
+    const seen = await readJson(path.join(dir, "feedback", "seen.json"), {});
+    rows.push({
+      name,
+      access: meta.access ?? "tailnet",
+      expiresAt: meta.expiresAt,
+      release: { id: release, ...(await readJson(path.join(dir, "meta", `${release}.json`), {})) },
+      unseen: !!who.person && seen[who.person] !== release,
+      notes: {
+        draft: notes.filter((n) => !n.sent && n.author === who.person).length,
+        sent: notes.filter((n) => n.sent && !n.done).length,
+      },
+    });
   }
+  return rows.sort((a, b) => a.name.localeCompare(b.name));
+}
 
-  // Only whose `seen` it is reads who has opened what.
-  await writeFile(inApp("opened", "feedback", "seen.json"), "{");
-  assert.equal((await api(ana, "GET", "/api/inbox")).status, 500);
-  assert.equal((await api(owner, "GET", "/api/inbox")).status, 200);
-  await writeFile(inApp("opened", "feedback", "seen.json"), "{}");
-  assert.equal((await inInbox(ana, "opened")).unseen, true);
+const byName = (rows: any[]) =>
+  rows.map(({ url: _, kind: __, updated: ___, ...row }) => row).sort((a, b) => a.name.localeCompare(b.name));
+const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
+
+const env = { SLIPWAY_CLERK_ISSUER: iss };
+const preload = `--import=${pathToFileURL(path.join(import.meta.dirname, "hide-changes.ts"))}`;
+const servers = {
+  "after random changes, everyone's inbox and app list match the files": useServer(env),
+  "and where the file system can't tell that a file changed": useServer({ ...env, NODE_OPTIONS: preload }),
+};
+
+suite("listings", { concurrency: true }, () => {
+  for (const [title, s] of Object.entries(servers)) {
+    test(title, async () => {
+      const random = randomFrom(seed);
+      const pick = <T>(from: T[]) => from[Math.floor(random() * from.length)];
+      const home = s.env.SLIPWAY_HOME!;
+      const api = async (who: Who, method: string, route: string, body?: unknown, headers = {}) => {
+        const reply = await s.request("localhost", route, {
+          method,
+          headers: { authorization: `Bearer ${who.token}`, ...headers },
+          body: body === undefined || Buffer.isBuffer(body) ? (body as Buffer | undefined) : JSON.stringify(body),
+        });
+        return { status: reply.status, json: JSON.parse(reply.body) };
+      };
+
+      const owner: Who = { token: (await readFile(path.join(home, "token"), "utf8")).trim() };
+      const people = ["user_ana", "user_ben", "user_cat"].map((person): Who => ({ person, token: session(person) }));
+      for (const p of people) {
+        const { code } = (await api(owner, "POST", "/api/pairings")).json;
+        assert.equal((await api(p, "POST", "/api/pair", { code })).status, 200);
+      }
+      const agents: Who[] = [];
+      for (const [name, apps, only] of [["any", "*", /./], ["a-only", "a-*", /^a-/]] as const) {
+        agents.push({ token: (await api(owner, "POST", "/api/tokens", { name, apps })).json.token, apps: only });
+      }
+      const stored = await readJson(path.join(home, "tokens.json"), []);
+      agents.forEach((a, i) => (a.id = stored[i].id));
+
+      const site = await s.fixture("site", { "index.html": "hi" });
+      const { stdout: tar } = await promisify(execFile)("tar", ["-czf", "-", "-C", site, "."], { encoding: "buffer" });
+      const names = ["a-one", "a-two", "b-one", "b-two"];
+      await Promise.all(names.map((name) => api(owner, "PUT", `/api/apps/${name}`, tar)));
+      const kinds = ["deploy", "deploy", "rollback", "note", "note", "note", "edit", "delete", "send", "done", "seen", "access", "pin", "remove"];
+      let steps: string[] = []; // three rounds of every kind of change, each in a random order
+      for (let i = 0; i < 3; i++) steps = steps.concat(kinds.map((k) => [random(), k] as const).sort((a, b) => a[0] - b[0]).map(([, k]) => k));
+      const done = new Set<string>();
+
+      for (const [step, what] of steps.entries()) {
+        const name = pick(names);
+        const app = `/api/apps/${name}`;
+        const person = pick(people);
+        const change = async () => {
+          if (what === "deploy") {
+            const meta = encodeURIComponent(JSON.stringify({ message: `step ${step}` }));
+            const ttl: Record<string, string> = random() < 0.3 ? { "x-slipway-ttl": "86400" } : {};
+            return api(pick([owner, ...agents]), "PUT", app, tar, { "x-slipway-meta": meta, ...ttl });
+          }
+          if (what === "rollback") return api(owner, "POST", `${app}/rollback`);
+          if (what === "note") return api(person, "POST", `${app}/feedback`, { text: "x" });
+          if (what === "edit" || what === "delete") {
+            const drafts = (await api(person, "GET", `${app}/feedback?state=draft`)).json;
+            if (!drafts.length) return;
+            const note = `${app}/feedback/${pick<any>(drafts).id}`;
+            return what === "edit" ? api(person, "PATCH", note, { text: "y" }) : api(person, "DELETE", note);
+          }
+          if (what === "send") return api(person, "POST", `${app}/feedback/send`);
+          if (what === "done") {
+            const sent = (await api(owner, "GET", `${app}/feedback`)).json;
+            return sent.length ? api(owner, "POST", `${app}/feedback/done`, { ids: [pick<any>(sent).id] }) : undefined;
+          }
+          if (what === "seen") {
+            const releases = (await api(person, "GET", `${app}/releases`)).json;
+            return releases.length ? api(person, "POST", `${app}/seen`, { release: pick<any>(releases).id }) : undefined;
+          }
+          if (what === "access") return api(owner, "PUT", `${app}/access`, { access: pick<any>(["tailnet", "owners", ["ana@example.com"]]) });
+          if (what === "pin") return api(person, "POST", `${app}/pin`);
+          if (random() < 0.5) return api(owner, "DELETE", app);
+        };
+        // Someone else is looking while it changes: they may see it before or after, not keep it.
+        const [reply] = await Promise.all([change(), api(pick(people), "GET", "/api/inbox")]);
+        assert.ok((reply?.status ?? 200) < 500, JSON.stringify(reply));
+        if (reply && reply.status < 300) done.add(what);
+
+        const check = async (who: Who) => {
+          const rows = plain(await expected(home, who));
+          const message = `seed ${seed}, step ${step}: ${what} ${name}, seen by ${who.person ?? who.id ?? "owner"}`;
+          assert.deepEqual(byName((await api(who, "GET", "/api/inbox")).json), rows, message);
+          const listed = rows.map(({ unseen: _, notes: __, ...row }: any) => row);
+          assert.deepEqual(byName((await api(who, "GET", "/api/apps")).json), listed, message);
+        };
+        await Promise.all([...people, ...agents, owner].map(check));
+      }
+      assert.ok(done.size >= 5, `most kinds of change happened: ${[...done]}`);
+    });
+  }
 });
