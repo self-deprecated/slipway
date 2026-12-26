@@ -93,6 +93,12 @@ test("push uploads media, keeps refs in order, and the deck serves the cards and
   assert.equal(video.status, 206);
   assert.equal(video.headers["content-type"], "video/mp4");
   assert.match(String(video.headers["content-range"]), /^bytes 0-3\/\d+$/);
+  // Named by its content, so its tag is a strong one: valid for resuming a download.
+  const mediaUrl = `/yaynay/api/batches/ss-pitches/media/${second.media[0]}`;
+  const tag = video.headers.etag!;
+  assert.match(tag, /^"/);
+  assert.equal((await s.get("localhost", mediaUrl, { "if-none-match": tag })).status, 304);
+  assert.equal((await s.get("localhost", mediaUrl, { range: "bytes=0-3", "if-range": tag })).status, 206);
 
   const list = await s.slipway("yaynay", "list");
   assert.match(list, /ss-pitches\s+0\/3/);

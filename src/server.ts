@@ -13,6 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { ClerkVerifier } from "./clerk.ts";
 import { config } from "./config.ts";
 import { HttpError } from "./errors.ts";
+import { fileEtag, forgetHashes, hashLargeFiles, isFinal, type LargeHashes, lastModified, matchesEtag, sameDirectories } from "./etag.ts";
 import {
   addNote,
   deleteNote,
@@ -750,6 +751,10 @@ async function deployLocked(name: string, req: http.IncomingMessage, caller: Cal
         await run(npm.cmd, npm.args, { cwd: releaseDir, env: npm.env, timeoutMs: config.npmTimeoutMs });
       }
     }
+    if (!(await readManifest(releaseDir)).start) {
+      const largeHashes = await hashLargeFiles(releaseDir);
+      if (Object.keys(largeHashes).length) await writeFile(metaFile, JSON.stringify({ ...releaseMeta, largeHashes }) + "\n");
+    }
     await claim(caller, name); // checked again under the lock: another token may have just created it
     await snapshotData(name);
     const result = await activate(name, releaseDir);
@@ -794,6 +799,7 @@ async function activate(name: string, releaseDir: string) {
   const tmpLink = path.join(appDir(name), `current.${randomBytes(4).toString("hex")}.tmp`);
   await symlink(path.relative(appDir(name), releaseDir), tmpLink);
   await rename(tmpLink, currentDir(name));
+  forgetHashes(appDir(name), releaseDir);
   if (previous) {
     await drain(previous);
     await stopEntry(previous);
@@ -821,6 +827,7 @@ async function removeApp(name: string) {
   await stop(name);
   // Notes are written under their own lock; none may land in a directory being removed.
   await feedbackLock(name, () => rm(appDir(name), { recursive: true, force: true }));
+  forgetHashes(appDir(name));
   // A request may have lazily started the app while it was being removed.
   await starting.get(name)?.catch(() => {});
   await stop(name);
@@ -980,6 +987,15 @@ async function readReleaseMeta(name: string, id: string): Promise<ReleaseMeta> {
   }
 }
 
+// The hashes of a static release's large files, taken when it was deployed.
+async function readLargeHashes(name: string, id: string): Promise<LargeHashes> {
+  try {
+    return JSON.parse(await readFile(releaseMetaFile(name, id), "utf8")).largeHashes ?? {};
+  } catch {
+    return {};
+  }
+}
+
 // Release ids start with their UTC time to the centisecond: 20261011-12425175-<random>.
 const releaseStamp = (ms: number) => new Date(ms).toISOString().replace(/[-:.]/g, "").replace("T", "-").slice(0, 17);
 const releaseTime = (id: string) =>
@@ -1109,6 +1125,8 @@ async function listApps() {
 // --- request handling ----------------------------------------------------
 
 async function serveStatic(name: string, req: http.IncomingMessage, res: http.ServerResponse) {
+  // Before finding the release: if another one goes live in between, its files get the older time.
+  const live = await lstat(currentDir(name));
   const root = await realpath(currentDir(name));
   let url: URL;
   let pathname: string;
@@ -1146,40 +1164,59 @@ async function serveStatic(name: string, req: http.IncomingMessage, res: http.Se
     hit = await resolve(path.join(root, "index.html")); // SPA fallback
   }
   if (!hit?.stat.isFile()) return notFound();
-  await sendFile(req, res, hit.file, hit.stat, MIME[path.extname(hit.file).toLowerCase()] ?? "application/octet-stream");
+  const { file, stat: info } = hit;
+  const modified = lastModified(Math.max(live.ctimeMs, info.ctimeMs));
+  const version: Version = {
+    etag: await fileEtag(file, info, () => readLargeHashes(name, path.basename(root))),
+    modified,
+    // Not for fallbacks and symlinks: they can lead to another file without that file changing.
+    datable: async () =>
+      isFinal(modified) && [target, path.join(target, "index.html")].includes(file) && (await sameDirectories(file, root, modified)),
+  };
+  await sendFile(req, res, file, info.size, version, MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream");
 }
+
+// What a file is validated by. `datable`: whether an equal If-Modified-Since proves the same content.
+type Version = { etag: string; modified: Date; datable: () => Promise<boolean> };
+
+// Yay/Nay and Copy media are named by a hash of their content.
+const mediaVersion = (file: string, { size, mtime }: { size: number; mtime: Date }): Version => ({
+  etag: `"${path.parse(file).name}-${size.toString(16)}"`,
+  modified: mtime,
+  datable: async () => true,
+});
 
 // A file with validators and single byte ranges (what video players, iOS Safari's too, need).
 async function sendFile(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   file: string,
-  { size, mtime }: { size: number; mtime: Date },
+  size: number,
+  { etag, modified, datable }: Version,
   contentType: string,
   cacheControl = "no-cache",
 ) {
-  const etag = `W/"${size.toString(16)}-${mtime.getTime().toString(16)}"`;
   const headers: http.OutgoingHttpHeaders = {
     "content-type": contentType,
     "cache-control": cacheControl,
     etag,
-    "last-modified": mtime.toUTCString(),
+    "last-modified": modified.toUTCString(),
     "accept-ranges": "bytes",
   };
-  const since = req.headers["if-modified-since"];
   const match = req.headers["if-none-match"];
-  const fresh = match
-    ? match.split(",").some((tag) => [etag, "*"].includes(tag.trim()))
-    : !!since && Date.parse(since) >= Math.floor(mtime.getTime() / 1000) * 1000;
-  if (fresh) {
+  const since = req.headers["if-modified-since"];
+  // Only the very time that was sent counts: after a rollback, a later one is no proof.
+  const sameTime = !!since && Date.parse(since) === Math.floor(modified.getTime() / 1000) * 1000;
+  if (match !== undefined ? matchesEtag(match, etag) : sameTime && (await datable())) {
     res.writeHead(304, headers);
     return res.end();
   }
 
   let [start, end, status] = [0, size - 1, 200];
-  // If-Range: a range of an older version of the file gets the whole current file instead.
+  // If-Range: a range of an older version of the file gets the whole current file instead. Weak
+  // tags (and dates) do not promise the same bytes, so they get it too.
   const ifRange = req.headers["if-range"];
-  const range = ifRange && ifRange !== etag ? null : /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
+  const range = ifRange && (ifRange !== etag || etag.startsWith("W/")) ? null : /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
   if (range && (range[1] || range[2])) {
     start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
     end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
@@ -1773,7 +1810,7 @@ async function handleYaynay(req: http.IncomingMessage, res: http.ServerResponse,
     const file = yaynay.mediaFile(batch, id);
     const found = file && (await stat(file).catch(() => null));
     if (!found) throw new HttpError(404, `no media ${id} in batch ${batch}`);
-    return sendFile(req, res, file, found, yaynay.MEDIA_TYPES[path.extname(file)], "private, max-age=86400");
+    return sendFile(req, res, file, found.size, mediaVersion(file, found), yaynay.MEDIA_TYPES[path.extname(file)], "private, max-age=86400");
   }
   if (action === "send" && !id && method === "POST") {
     await yaynayLock(batch, () => yaynay.markSent(batch));
@@ -1991,7 +2028,7 @@ async function handleCopy(req: http.IncomingMessage, res: http.ServerResponse, a
     const found = copy.mediaFile(id, file);
     const info = found && (await stat(found).catch(() => null));
     if (!info) throw new HttpError(404, `no media ${file} in copy ${id}`);
-    return sendFile(req, res, found, info, yaynay.MEDIA_TYPES[path.extname(found)], "private, max-age=86400");
+    return sendFile(req, res, found, info.size, mediaVersion(found, info), yaynay.MEDIA_TYPES[path.extname(found)], "private, max-age=86400");
   }
   if (action === "revisions" && method === "POST") {
     agentOnly();
