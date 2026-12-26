@@ -39,7 +39,7 @@ const MAX_OPEN_NOTES = 1000;
 const KEEP_DONE = 200; // the newest done notes; older ones go, with their images
 const ID_RE = /^[0-9a-f]{12}$/;
 
-const notesFile = (dir: string) => path.join(dir, "notes.json");
+export const notesFile = (dir: string) => path.join(dir, "notes.json");
 export const imageFile = (dir: string, id: string) => (ID_RE.test(id) ? path.join(dir, `${id}.jpg`) : null);
 
 export async function readNotes(dir: string): Promise<Note[]> {
@@ -62,6 +62,13 @@ export function inState(notes: Note[], state: NoteState) {
   if (state === "all") return notes;
   if (state === "open") return notes.filter((n) => !n.done);
   return notes.filter((n) => stateOf(n) === state);
+}
+
+/** How many notes wait for an agent, and how many drafts each person has. */
+export function countNotes(notes: Note[]) {
+  const drafts: Record<string, number> = Object.create(null); // keyed by author, whatever their id
+  for (const n of inState(notes, "draft")) drafts[n.author] = (drafts[n.author] ?? 0) + 1;
+  return { sent: inState(notes, "sent").length, drafts };
 }
 
 const text = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
@@ -174,11 +181,10 @@ export async function markDone(dir: string, ids: string[]): Promise<Note[]> {
 }
 
 // Release ids by person: what each has opened.
-const seenFile = (dir: string) => path.join(dir, "seen.json");
+export const seenFile = (dir: string) => path.join(dir, "seen.json");
 
-export async function readSeen(dir: string): Promise<Record<string, string>> {
-  return JSON.parse(await readFile(seenFile(dir), "utf8").catch(() => "{}"));
-}
+export const parseSeen = (text = "{}"): Record<string, string> => JSON.parse(text);
+const readSeen = async (dir: string) => parseSeen(await readFile(seenFile(dir), "utf8").catch(() => undefined));
 
 export async function markSeen(dir: string, person: string, release: string) {
   const seen = { ...(await readSeen(dir)), [person]: release };
