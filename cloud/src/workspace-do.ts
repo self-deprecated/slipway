@@ -1457,7 +1457,10 @@ export class WorkspaceDO extends DurableObject<Env> {
         b = this.loadBatch(batchName);
       }
       if (!b) throw new HttpError(404, `no batch ${batchName}`);
-      if (agent && batchReady(b)) {
+      // Written before the answers are marked as read: after that the batch no longer counts as ready.
+      const overview = batchOverview(b);
+      const reply = jsonResponse({ ...overview, list: b.cards, summary: renderSummary(b, b.cards) });
+      if (agent && overview.ready) {
         const nowIso = new Date().toISOString();
         for (const c of b.cards) {
           if (c.verdict && !c.verdict.flushed) {
@@ -1471,7 +1474,7 @@ export class WorkspaceDO extends DurableObject<Env> {
           }
         }
       }
-      return jsonResponse({ ...batchOverview(b), list: b.cards, summary: renderSummary(b, b.cards) });
+      return reply;
     }
 
     if (!action && method === "DELETE") {
