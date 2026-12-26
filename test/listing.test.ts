@@ -64,7 +64,7 @@ async function setUp() {
   const site = await s.fixture("site", { "index.html": "hi" });
   const deploy = (name: string, ...args: string[]) => s.slipway("deploy", site, "--name", name, "-m", "first", ...args);
   const names = ["redeployed", "restricted", "noted", "opened", "removed", "edited", "broken", "scoped-app"];
-  await Promise.all([...names.map((n) => deploy(n)), deploy("pinned", "--ttl", "1h"), deploy("brief", "--ttl", "8s"), deploy("rolled")]);
+  await Promise.all([...names.map((n) => deploy(n)), deploy("pinned", "--ttl", "1h"), deploy("rolled")]);
   await deploy("rolled");
   await api(ana, "POST", "/api/apps/noted/feedback", { text: "one" });
   await api(ana, "POST", "/api/apps/noted/feedback", { text: "two" });
@@ -80,7 +80,7 @@ test("listing apps again reads none of their files, and shows each caller only t
   assert.deepEqual((await inInbox(ben, "noted")).notes, { draft: 1, sent: 0 });
   assert.deepEqual((await inInbox(owner, "noted")).notes, { draft: 0, sent: 0 }); // agents never see drafts
   assert.deepEqual((await inbox(scoped)).map((a) => a.name), []); // the owner made scoped-app
-  assert.equal((await api(owner, "GET", "/api/apps")).json.length, 11);
+  assert.equal((await api(owner, "GET", "/api/apps")).json.length, 10);
   assert.match((await s.get("localhost", "/")).body, /redeployed/);
   const read = (await readFile(readsLog, "utf8")).split("\n").filter((f) => f.includes("/apps/"));
   assert.deepEqual(read, []);
@@ -124,6 +124,8 @@ test("every kind of change shows on the very next request", async () => {
   assert.equal((await listed("edited")).access, "owners");
 
   // Removed by the sweep once it expires.
+  await s.slipway("deploy", site, "--name", "brief", "--ttl", "8s"); // here, so that it can't expire during another check
+  await keepEverything();
   for (let i = 0; i < 100 && (await listed("brief")); i++) await new Promise((r) => setTimeout(r, 200));
   assert.equal(await listed("brief"), undefined);
 });
