@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants, createReadStream, createWriteStream, existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { cp, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, cp, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, statfs, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -821,6 +821,7 @@ async function removeApp(name: string) {
   await stop(name);
   // Notes are written under their own lock; none may land in a directory being removed.
   await feedbackLock(name, () => rm(appDir(name), { recursive: true, force: true }));
+  snapshotted.delete(name);
   // A request may have lazily started the app while it was being removed.
   await starting.get(name)?.catch(() => {});
   await stop(name);
@@ -877,42 +878,208 @@ async function prune(name: string) {
   for (const snap of await readdir(snapshotsDir(name)).catch(() => [])) {
     if (!kept.includes(snap)) await rm(path.join(snapshotsDir(name), snap), { recursive: true, force: true });
   }
-  for (const file of await readdir(path.join(appDir(name), "meta")).catch(() => [])) {
-    if (!kept.includes(path.basename(file, ".json"))) await rm(path.join(appDir(name), "meta", file), { force: true });
+  for (const dir of ["meta", "snapshot-modes"].map((d) => path.join(appDir(name), d))) {
+    for (const file of await readdir(dir).catch(() => [])) {
+      if (!kept.includes(path.basename(file, ".json"))) await rm(path.join(dir, file), { force: true });
+    }
   }
 }
 
 const snapshotsDir = (name: string) => path.join(appDir(name), "snapshots");
 
+// Each app's latest snapshot, and which of its files the next one may hard-link instead of copying:
+// path in DATA_DIR -> the source file when it was copied, the copy, and the source's permissions.
+// Only in memory, where apps can't write; after a restart (or a power cut, which can lose a
+// timestamp but keep the data) the next snapshot is a full copy.
+type Shared = { source: string; copy: string; mode: number };
+type Snapshot = { dir: string; files: Map<string, Shared> };
+const snapshotted = new Map<string, Snapshot>();
+
+// Shared copies are read-only on disk, so that editing one by hand can't quietly change every
+// snapshot that has it. Their own permissions are kept here, as [path, mode] pairs, for a restore.
+const modesFile = (name: string, release: string) => path.join(appDir(name), "snapshot-modes", `${release}.json`);
+const LINK_MIN_BYTES = 128 * 1024; // smaller files are as quick to copy
+
+// Only ext4 (and ext2/3): it has no copy-on-write, and every write there changes the file's ctime.
+// On tmpfs, for one, writes to a mapped file don't.
+const canLink = async (dir: string) => config.snapshotLinks && (await statfs(dir)).type === 0xef53;
+
+// Changes whenever the file is written, replaced or has its attributes set, even if its size and
+// mtime are put back. Undefined for anything but a large regular file.
+async function sourceId(file: string) {
+  const s = await lstat(file, { bigint: true }).catch(() => null);
+  if (!s?.isFile() || s.size < LINK_MIN_BYTES) return;
+  return { id: [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":"), dev: s.dev, ctimeNs: s.ctimeNs };
+}
+
+// A snapshot's file. Not its ctime, which changes as other snapshots link to it.
+async function copyId(file: string) {
+  const s = await lstat(file, { bigint: true }).catch(() => null);
+  return s?.isFile() ? [s.dev, s.ino, s.size, s.mtimeNs, s.mode].join(":") : undefined;
+}
+
+// The large files that a later snapshot may link to once they are copied, apart from those `known`
+// already. A write sets ctime when it starts and may go on for a while, so recent ones don't count;
+// and only once a file is synced does the next write through a memory map set ctime too. All before
+// copying starts: a sync in between would also wait for the copies made so far.
+async function syncSettled(data: string, known?: Snapshot["files"]) {
+  const settled = BigInt(Date.now() - config.snapshotSettleMs) * 1_000_000n;
+  const synced = new Map<string, string>();
+  const names = (await readdir(data, { recursive: true }).catch(() => [])).values();
+  const worker = async () => {
+    for (const file of names) {
+      const src = path.join(data, file);
+      const before = await sourceId(src);
+      if (!before || before.ctimeNs >= settled || known?.get(file)?.source === before.id) continue;
+      const handle = await open(src).catch(() => null);
+      const ok = await handle?.sync().then(() => true, () => false);
+      await handle?.close();
+      if (ok && (await sourceId(src))?.id === before.id) synced.set(file, before.id);
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]); // leaving one of Node's four file threads free
+  return synced;
+}
+
 // Copy DATA_DIR, as the live release has it, to snapshots/<live release>, before another
 // release starts on it (and maybe migrates it). SQLite databases are copied with SQLite's
-// backup API, so a database the app is writing to is still copied consistently.
+// backup API, so a database the app is writing to is still copied consistently. Large files
+// unchanged since the last snapshot are hard links to it, so never write to a snapshot's files.
 async function snapshotData(name: string) {
   const live = path.basename(await realpath(currentDir(name)).catch(() => ""));
   const data = path.join(appDir(name), "data");
   if (!live || !existsSync(data)) return;
   const dest = path.join(snapshotsDir(name), live);
-  await rm(dest, { recursive: true, force: true });
-  const databases: string[] = [];
-  await cp(data, dest, {
-    recursive: true,
-    mode: constants.COPYFILE_FICLONE, // copy-on-write where the filesystem supports it
-    filter: async (src) => {
-      if (await isSqlite(src)) return !databases.push(src);
-      const sidecarOf = src.replace(/-(wal|shm|journal)$/, ""); // part of a database being backed up
-      return sidecarOf === src || !(await isSqlite(sidecarOf));
-    },
-  });
-  for (const src of databases) {
-    const target = path.join(dest, path.relative(data, src));
-    await mkdir(path.dirname(target), { recursive: true });
-    // Read-only, and waiting out the app's write locks rather than failing on SQLITE_BUSY.
-    const db = new DatabaseSync(src, { readOnly: true, timeout: 10_000 });
-    try {
-      await backup(db, target);
-    } finally {
-      db.close();
+  // Built aside and swapped in whole, so a crash never leaves part of one; prune removes leftovers.
+  const [tmp, old] = [`${dest}.tmp`, `${dest}.old`];
+  for (const dir of [tmp, old]) await rm(dir, { recursive: true, force: true });
+  const previous = snapshotted.get(name);
+  const files: Snapshot["files"] = new Map();
+  const shared: string[] = [];
+  const copied = new Map<string, string>();
+  const dev = (await canLink(data)) ? (await lstat(data, { bigint: true })).dev : undefined;
+  const synced = dev === undefined ? undefined : await syncSettled(data, previous?.files);
+
+  // Link `to` to the last snapshot's copy of an unchanged file, or note that it is being copied.
+  const linked = async (src: string, to: string) => {
+    const source = await sourceId(src);
+    if (!source || source.dev !== dev) return false;
+    const file = path.relative(data, src);
+    const known = previous?.files.get(file);
+    if (known?.source === source.id) {
+      const copy = path.join(previous!.dir, file);
+      if ((await copyId(copy)) === known.copy && (await link(copy, to).then(() => true, () => false))) {
+        files.set(file, known);
+        shared.push(file);
+        return true;
+      }
     }
+    if (synced?.get(file) === source.id) copied.set(file, source.id);
+    return false;
+  };
+
+  try {
+    const databases: string[] = [];
+    await cp(data, tmp, {
+      recursive: true,
+      mode: constants.COPYFILE_FICLONE, // copy-on-write where the filesystem supports it
+      filter: async (src, to) => {
+        if (await isSqlite(src)) return !databases.push(src);
+        const sidecarOf = src.replace(/-(wal|shm|journal)$/, ""); // part of a database being backed up
+        if (sidecarOf !== src && (await isSqlite(sidecarOf))) return false;
+        return !(await linked(src, to));
+      },
+    });
+    for (const src of databases) {
+      const target = path.join(tmp, path.relative(data, src));
+      await mkdir(path.dirname(target), { recursive: true });
+      // Read-only, and waiting out the app's write locks rather than failing on SQLITE_BUSY.
+      const db = new DatabaseSync(src, { readOnly: true, timeout: 10_000 });
+      try {
+        await backup(db, target);
+      } finally {
+        db.close();
+      }
+    }
+    for (const [file, source] of copied) {
+      const copy = path.join(tmp, file);
+      const { mode } = await lstat(copy);
+      if ((await sourceId(path.join(data, file)))?.id !== source) continue;
+      await chmod(copy, mode & 0o555);
+      files.set(file, { source, copy: (await copyId(copy))!, mode: mode & 0o7777 });
+    }
+    const modes = modesFile(name, live);
+    await mkdir(path.dirname(modes), { recursive: true });
+    await writeFile(`${modes}.tmp`, JSON.stringify([...files].map(([file, { mode }]) => [file, mode])));
+    if (existsSync(dest)) await rename(dest, old);
+    await rename(`${modes}.tmp`, modes); // while there is no snapshot it could be wrong for
+    await rename(tmp, dest);
+  } catch (err) {
+    await rm(tmp, { recursive: true, force: true });
+    throw err;
+  }
+  const snapshot = { dir: dest, files };
+  snapshotted.set(name, snapshot);
+  await rm(old, { recursive: true, force: true });
+  if (shared.length) {
+    checking = checking
+      .then(() => checkShared(name, snapshot, shared))
+      .catch((err) => console.error(`checking the data snapshot of ${name}:`, err.message));
+  }
+}
+
+let checking = Promise.resolve(); // one app at a time
+const CHECK_MAX_BYTES = 4 * 1024 ** 3; // per snapshot; with more than this, a random part of it
+
+// In the background after a deploy: read the files a snapshot shares and the app's own, in case one
+// was taken for unchanged but was not (or its copy was damaged), and then give the snapshot a new copy.
+// A file the app has written since can't be compared. The next snapshot's check replaces this one.
+async function checkShared(name: string, snapshot: Snapshot, shared: string[]) {
+  await withLock(name, async () => {}); // the deploy itself comes first
+  let left = CHECK_MAX_BYTES;
+  for (const file of shared.sort(() => Math.random() - 0.5)) {
+    if (snapshotted.get(name) !== snapshot || left <= 0) return;
+    const known = snapshot.files.get(file)!;
+    const src = path.join(appDir(name), "data", file);
+    const copy = path.join(snapshot.dir, file);
+    const unwritten = async () => (await sourceId(src))?.id === known.source;
+    if (!(await unwritten())) continue;
+    left -= (await lstat(src).catch(() => null))?.size ?? 0; // it may be gone by now
+    if ((await sameContent(src, copy).catch(() => false)) || !(await unwritten())) continue;
+    await withLock(name, async () => {
+      if (snapshotted.get(name) !== snapshot) return;
+      snapshot.files.delete(file); // the next snapshot copies it
+      const fixed = `${snapshot.dir}.tmp`;
+      await copyFile(src, fixed);
+      await chmod(fixed, known.mode & 0o555);
+      const replaced = await unwritten();
+      await (replaced ? rename(fixed, copy) : rm(fixed));
+      const release = path.basename(snapshot.dir);
+      console.error(
+        `data snapshot ${release} of ${name}: ${JSON.stringify(file)} did not match the app's file` +
+          `${replaced ? "; copied it again" : ", which has changed since"}. Earlier snapshots may have the same copy.`,
+      );
+    });
+  }
+}
+
+async function sameContent(a: string, b: string) {
+  const one = await open(a);
+  try {
+    const two = await open(b);
+    try {
+      const [x, y] = [Buffer.allocUnsafe(1024 * 1024), Buffer.allocUnsafe(1024 * 1024)];
+      for (let at = 0; ; ) {
+        const [m, n] = await Promise.all([one.read(x, 0, x.length, at), two.read(y, 0, y.length, at)]);
+        if (m.bytesRead !== n.bytesRead || x.compare(y, 0, n.bytesRead, 0, m.bytesRead)) return false;
+        if (!m.bytesRead) return true;
+        at += m.bytesRead;
+      }
+    } finally {
+      await two.close();
+    }
+  } finally {
+    await one.close();
   }
 }
 
@@ -931,8 +1098,14 @@ async function isSqlite(file: string) {
 // Replace DATA_DIR with a release's snapshot. The app must be stopped.
 async function restoreData(name: string, release: string) {
   const data = path.join(appDir(name), "data");
+  const saved = await readFile(modesFile(name, release), "utf8").catch((err) => {
+    if (err.code === "ENOENT") return "[]"; // nothing was made read-only
+    throw err;
+  });
+  const modes: [string, number][] = JSON.parse(saved); // before anything is removed
   await rm(data, { recursive: true, force: true });
   await cp(path.join(snapshotsDir(name), release), data, { recursive: true, mode: constants.COPYFILE_FICLONE });
+  for (const [file, mode] of modes) await chmod(path.join(data, file), mode);
 }
 
 // What a release was deployed from, as the CLI reports it, plus the token that deployed it.
