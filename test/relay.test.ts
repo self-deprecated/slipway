@@ -33,6 +33,9 @@ const fakeApns = http2.createServer((req, res) => {
   });
 });
 
+const sessions = new Set<http2.ServerHttp2Session>();
+fakeApns.on("session", (s) => (sessions.add(s), s.on("close", () => sessions.delete(s))));
+
 const listen = async (server: net.Server) => {
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   return (server.address() as net.AddressInfo).port;
@@ -185,6 +188,19 @@ test("a token APNs says is gone is forgotten, and the server is told to forget i
     apnsAnswer = { status: 200, reason: "" };
   }
   assert.equal((await call("POST", "/v1/push", { pushId: json.pushId, ciphertext: "x" })).status, 404);
+});
+
+test("a device is kept when APNs can't be reached", async () => {
+  const { json } = await call("POST", "/v1/devices", { token: "5c".repeat(32), environment: "sandbox" }, "user_a");
+  const drop = (session: http2.ServerHttp2Session) => session.destroy();
+  fakeApns.on("session", drop);
+  sessions.forEach(drop);
+  try {
+    assert.ok((await call("POST", "/v1/push", { pushId: json.pushId, ciphertext: "x" })).status >= 500); // a server forgets it on 404
+  } finally {
+    fakeApns.off("session", drop);
+  }
+  assert.equal((await call("POST", "/v1/push", { pushId: json.pushId, ciphertext: "x" })).status, 200);
 });
 
 test("only members can register for notifications", async () => {
