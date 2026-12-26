@@ -108,6 +108,20 @@ the app. For notifications, set
 encrypted for every paired device and only the phone can read it
 ([adr/0003-push-relay.md](adr/0003-push-relay.md)). `SLIPWAY_NOTIFY_URL` (ntfy) works too.
 
+## Data snapshots
+
+Each deploy and rollback first copies the app's `$DATA_DIR` to `apps/<name>/snapshots/<release>`,
+which `slipway rollback --with-data` restores. On ext4, a file of 128 KB or more that hasn't changed
+since the last snapshot is shared with it (a hard link) instead of copied again. Shared files are
+read-only, and their own permissions are put back when they are restored. After the deploy, Slipway
+compares them with the app's files in the background, and logs and replaces any that differ.
+
+To make every snapshot a full copy, set `SLIPWAY_SNAPSHOT_LINKS=off` and restart `slipway serve`.
+Snapshots that already share files still restore as usual, and go away with their releases.
+
+Before going back to a Slipway version without this, note that it restores shared files read-only:
+run `chmod -R u+w` on the app's `data` directory after such a restore.
+
 ## Security notes
 
 - In the container, apps run unsandboxed as the container's user (uid 1000, not root). They can

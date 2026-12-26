@@ -40,6 +40,8 @@ export const config = {
   sandbox: env.SLIPWAY_SANDBOX ?? "none",
   appMemoryMax: env.SLIPWAY_APP_MEMORY_MAX ?? "1G",
   npmTimeoutMs: Number(env.SLIPWAY_NPM_TIMEOUT_S ?? 600) * 1000,
+  // "off": every data snapshot is a full copy, as on filesystems other than ext4.
+  snapshotLinks: env.SLIPWAY_SNAPSHOT_LINKS !== "off",
   // A data snapshot may link to the last one's copy of a file only if the file had been left alone for
   // this long when it was copied: longer than any single write takes, even 2 GB to a slow disk.
   snapshotSettleMs: Number(env.SLIPWAY_SNAPSHOT_SETTLE_S ?? 600) * 1000,
