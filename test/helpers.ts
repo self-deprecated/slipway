@@ -134,7 +134,7 @@ export function useServer(extraEnv: Record<string, string> = {}) {
 
   before(async () => {
     ctx.tmp = await mkdtemp(path.join(os.tmpdir(), "slipway-test-"));
-    ctx.env = { ...process.env, SLIPWAY_HOME: path.join(ctx.tmp, "home"), ...extraEnv };
+    ctx.env = { ...process.env, XDG_CONFIG_HOME: path.join(ctx.tmp, "config"), SLIPWAY_HOME: path.join(ctx.tmp, "home"), ...extraEnv };
     for (const key of ["SLIPWAY_TOKEN", "SLIPWAY_DOMAIN", "SLIPWAY_URL", "SLIPWAY_HOST"]) if (!(key in extraEnv)) delete ctx.env[key];
     // Test files run in parallel, so another one can take the port between picking and binding it.
     for (let attempt = 1; ; attempt++) {
