@@ -1800,7 +1800,8 @@ async function handleYaynay(req: http.IncomingMessage, res: http.ServerResponse,
 // it, on the /copy page. Markup goes to the agent's thread once the owner has paused for
 // SLIPWAY_YAYNAY_IDLE_S (20 s) or sends it; a failed send is retried like Yay/Nay's.
 const copyLock = <T>(id: string, fn: () => Promise<T>) => withLock(`\0copy:${id}`, fn);
-// Fires `change:<id>` whenever an item changes, for the page and `slipway copy wait`.
+// Fires `change:<id>` whenever an item changes, for the page and `slipway copy wait`; a page's own
+// save says which page made it (`tab`) and the item's `updated` after it.
 const copyEvents = new EventEmitter().setMaxListeners(0);
 const copyTimers = new Map<string, { timer: NodeJS.Timeout; due: number }>();
 const copyFailures = new Map<string, { count: number; error: string; retry: number }>();
@@ -1884,6 +1885,21 @@ function copyStatus(item: copy.Item) {
 
 const copyView = (item: copy.Item) => ({ ...copy.view(item), status: copyStatus(item), idleSeconds: config.yaynayIdleSeconds });
 
+// The item for a caller that says what it already has (?have=<version>, empty at first): the whole
+// item with its `version`, or, while that version still holds, only what the version doesn't cover
+// (`same`). The version is a hash of the content itself, so a restore, a round taken back or an item
+// made anew under the same id can't pass for what the caller has. `draftKnown`: the caller has this
+// draft too, so it's left out. Without ?have= (the CLI, agents, the app) the reply is always whole.
+function copyReply(item: copy.Item, url: URL, draftKnown: boolean) {
+  const whole = copyView(item);
+  const have = url.searchParams.get("have");
+  if (have === null) return whole;
+  const { updated, seen, unseen, draft, status, idleSeconds, ...rest } = whole;
+  const version = sha256(JSON.stringify(rest)).toString("hex");
+  if (have !== version) return { ...whole, version };
+  return { id: item.id, version, same: true, updated, seen, unseen, status, idleSeconds, ...(draftKnown ? {} : { draft: draft ?? null }) };
+}
+
 // When an agent starts copy or answers a round: a push to the app (opening it on the Copy tab) and
 // one note to SLIPWAY_NOTIFY_URL, opening the page.
 function notifyCopy(item: copy.Item) {
@@ -1910,11 +1926,12 @@ async function handleCopy(req: http.IncomingMessage, res: http.ServerResponse, a
     if (asker.agent) throw new HttpError(403, "only the owner marks up and approves copy");
   };
   // A change under the item's lock, then the page and waiting agents hear of it and the timers follow.
-  const change = async (fn: () => Promise<copy.Item>) => {
+  // `saved`: the change is the caller's own draft, which it has.
+  const change = async (fn: () => Promise<copy.Item>, saved = false) => {
     const item = await copyLock(id, fn);
-    copyEvents.emit(`change:${id}`);
+    copyEvents.emit(`change:${id}`, saved && { tab: url.searchParams.get("tab"), updated: item.updated });
     scheduleCopy(item);
-    return json(res, 200, copyView(item));
+    return json(res, 200, copyReply(item, url, saved));
   };
   if (resource !== "items") return json(res, 404, { error: "not found" });
   if (!idName) {
@@ -1933,21 +1950,24 @@ async function handleCopy(req: http.IncomingMessage, res: http.ServerResponse, a
   const id = copy.checkId(idName);
   if (!action && method === "GET") {
     // ?wait=<seconds> (at most 300): for an agent, until something waits for it (a round, an
-    // approval); for the page, until the item changes from `since` (its `updated`).
+    // approval); for the page, until the item changes from `since` (its `updated`). With ?tab=, the
+    // page's own saves don't end the wait: their replies told it already.
     const wait = Math.min(Math.max(Number(url.searchParams.get("wait")) || 0, 0), 300);
-    const since = url.searchParams.get("since");
+    let since = url.searchParams.get("since");
+    const tab = url.searchParams.get("tab");
     const stop = new AbortController();
     res.on("close", () => stop.abort());
     const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(wait * 1000)]);
     let item: copy.Item | null;
     try {
       for (;;) {
-        const changed = wait ? once(copyEvents, `change:${id}`, { signal }).catch(() => {}) : undefined;
+        const changed = wait ? once(copyEvents, `change:${id}`, { signal }).catch(() => []) : undefined;
         item = await copy.readItem(id);
         const ready = !item || (asker.agent ? item.outbox.length > 0 : since !== item.updated);
         if (!changed || ready || signal.aborted) break;
-        await changed;
-        if (!asker.agent) {
+        const [saved] = await changed;
+        if (tab && saved?.tab === tab) since = saved.updated; // anything newer still ends the wait
+        else if (!asker.agent) {
           item = await copy.readItem(id);
           break;
         }
@@ -1971,7 +1991,7 @@ async function handleCopy(req: http.IncomingMessage, res: http.ServerResponse, a
       scheduleCopy(item);
       if (read.length) return json(res, 200, { ...copyView(item), message: read.map((m) => m.text).join("\n\n---\n\n"), read: true });
     }
-    return json(res, 200, copyView(item));
+    return json(res, 200, copyReply(item, url, since === item.updated));
   }
   if (!action && method === "DELETE") {
     agentOnly();
@@ -2004,7 +2024,7 @@ async function handleCopy(req: http.IncomingMessage, res: http.ServerResponse, a
   if (action === "draft" && method === "PUT") {
     ownerOnly();
     const body = await readJson(req);
-    return change(() => copy.saveDraft(id, body));
+    return change(() => copy.saveDraft(id, body), true);
   }
   if (action === "send" && method === "POST") {
     ownerOnly();
@@ -2018,7 +2038,7 @@ async function handleCopy(req: http.IncomingMessage, res: http.ServerResponse, a
     });
     copyEvents.emit(`change:${id}`);
     copyTick(id).catch((err) => console.error(`copy ${id}:`, err));
-    return json(res, 200, copyView(sent));
+    return json(res, 200, copyReply(sent, url, false));
   }
   if (action === "round" && method === "DELETE") {
     ownerOnly();

@@ -96,7 +96,8 @@ export async function mustRead(id: string): Promise<Item> {
 }
 
 export async function writeItem(item: Item) {
-  item.updated = new Date().toISOString();
+  // Always later than the last, even within a millisecond: the page's long poll goes by it.
+  item.updated = new Date(Math.max(Date.now(), (Date.parse(item.updated) || 0) + 1)).toISOString();
   await mkdir(itemDir(item.id), { recursive: true });
   const tmp = `${itemFile(item.id)}.${randomBytes(4).toString("hex")}.tmp`;
   await writeFile(tmp, JSON.stringify(item, null, 2) + "\n");
