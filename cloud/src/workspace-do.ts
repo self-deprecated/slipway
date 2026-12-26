@@ -39,6 +39,14 @@ import {
   YAYNAY_MEDIA_TTL_MS,
 } from "./types";
 
+// Fields of stored cards and verdicts. SQLite uses an index on one only for a query with the very same expression.
+// json_valid: a malformed row must not fail an insert or, while an index is built, the constructor.
+const jsonField = (column: string, path: string) => `iif(json_valid(${column}), ${column} ${path}, NULL)`;
+const ANSWERED_AT = jsonField("verdict_json", "->> '$.at'");
+const FLUSHED_AT = jsonField("verdict_json", "->> '$.flushed'");
+const VERDICT = jsonField("verdict_json", "->> '$.verdict'");
+const CHANNEL = jsonField("card_json", "-> '$.channel'"); // as JSON: a name cut inside an emoji is not valid text
+
 const isVideo = (file: string) => /\.(mp4|mov)$/.test(file);
 
 const WELCOME_HTML = `<!doctype html>
@@ -190,6 +198,10 @@ export class WorkspaceDO extends DurableObject<Env> {
         verdict_json TEXT,
         PRIMARY KEY (batch, id)
       );
+      CREATE INDEX IF NOT EXISTS idx_cards_waiting ON yaynay_cards(batch) WHERE verdict_json IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_cards_rates ON yaynay_cards(${CHANNEL}, ${VERDICT}) WHERE verdict_json IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_cards_answered ON yaynay_cards(${ANSWERED_AT}) WHERE verdict_json IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_cards_flushed ON yaynay_cards(${FLUSHED_AT}) WHERE ${FLUSHED_AT} IS NOT NULL;
       CREATE TABLE IF NOT EXISTS yaynay_media (
         batch TEXT NOT NULL,
         file TEXT NOT NULL,
@@ -1310,14 +1322,11 @@ export class WorkspaceDO extends DurableObject<Env> {
         batch,
       )
       .toArray()
-      .map((r) => {
-        const card = JSON.parse(r.card_json) as Card;
-        if (r.verdict_json) card.verdict = JSON.parse(r.verdict_json) as Verdict;
-        return card;
-      });
+      .map(readCard);
     return { batch: row.batch, created: row.created_at, updated: row.updated_at, sent: row.sent_at ?? undefined, cards };
   }
 
+  /** Every batch with every card. Slow in a large workspace: not for anything the app polls. */
   private listBatches() {
     const names = this.sql
       .exec<{ batch: string }>("SELECT batch FROM yaynay_batches ORDER BY created_at DESC")
@@ -1332,17 +1341,42 @@ export class WorkspaceDO extends DurableObject<Env> {
     const agent = !caller.person;
 
     if (resource === "deck" && !batchName && method === "GET") {
-      const first = url.searchParams.get("batch") ?? undefined;
-      const batches = this.listBatches().reverse();
-      const order = first ? [...batches.filter((b) => b.batch === first), ...batches.filter((b) => b.batch !== first)] : batches;
-      const cards = order.flatMap((b) => b.cards.filter((c) => !c.verdict).map((c) => ({ batch: b.batch, ...c })));
-      const rates = Object.fromEntries(computeStats(batches).map((s) => [s.channel, { yay: s.yay, nay: s.nay, likeRate: s.likeRate }]));
+      const first = url.searchParams.get("batch") ?? "";
+      const cards = this.sql
+        .exec<{ batch: string; card_json: string; verdict_json: null }>(
+          `SELECT c.batch, card_json, verdict_json FROM yaynay_cards c JOIN yaynay_batches b ON b.batch = c.batch
+           WHERE verdict_json IS NULL ORDER BY c.batch = ? DESC, b.created_at, b.rowid DESC, seq`,
+          first,
+        )
+        .toArray()
+        .map((r) => ({ batch: r.batch, ...readCard(r) }));
+      const answered = this.sql
+        .exec<{ channel: string | null; yay: number; nay: number }>(
+          `SELECT ${CHANNEL} AS channel, COUNT(*) FILTER (WHERE ${VERDICT} = 'yay') AS yay, COUNT(*) FILTER (WHERE ${VERDICT} = 'nay') AS nay
+           FROM yaynay_cards WHERE verdict_json IS NOT NULL GROUP BY 1`,
+        )
+        .toArray();
+      const byChannel = new Map(
+        answered.map(({ channel, yay, nay }) => [channel === null ? undefined : JSON.parse(channel), { yay, nay, likeRate: likeRate(yay, nay) }]),
+      );
+      const rates = Object.fromEntries([...byChannel.keys()].sort().map((channel) => [channel, byChannel.get(channel)]));
       return jsonResponse({ cards, rates });
     }
 
     if (resource === "deliveries" && !batchName && method === "GET") {
       const now = Date.now();
-      const deliveries = this.listBatches()
+      // The only batches computeDelivery can return: an unsent answer from the last day, or answers delivered in the last 15 minutes.
+      const deliveries = this.sql
+        .exec<{ batch: string }>(
+          `SELECT batch FROM yaynay_batches WHERE batch IN (
+             SELECT batch FROM yaynay_cards WHERE verdict_json IS NOT NULL AND ${ANSWERED_AT} > ? AND ${FLUSHED_AT} IS NULL
+             UNION ALL SELECT batch FROM yaynay_cards WHERE ${FLUSHED_AT} > ?
+           ) ORDER BY created_at DESC, rowid`,
+          new Date(now - UNSENT_SHOWN_MS).toISOString(),
+          new Date(now - DELIVERED_SHOWN_MS).toISOString(),
+        )
+        .toArray()
+        .map((r) => this.loadBatch(r.batch)!)
         .map((b) => computeDelivery(b, now, (this.batchWaiters.get(b.batch)?.size ?? 0) > 0 || this.ctx.getWebSockets(`batch:${b.batch}`).length > 0))
         .filter(Boolean);
       return jsonResponse({ deliveries });
@@ -1350,10 +1384,17 @@ export class WorkspaceDO extends DurableObject<Env> {
 
     if (resource === "history" && !batchName && method === "GET") {
       const limit = Math.min(Math.max(Math.floor(Number(url.searchParams.get("limit"))) || 100, 1), 500);
-      const before = url.searchParams.get("before") ?? undefined;
-      const answered = this.listBatches()
-        .flatMap((b) => b.cards.filter((c) => c.verdict && (!before || c.verdict.at < before)).map((c) => ({ batch: b.batch, ...c })))
-        .sort((a, b) => b.verdict!.at.localeCompare(a.verdict!.at));
+      const before = url.searchParams.get("before") || "~"; // "~" sorts after every date
+      const answered = this.sql
+        .exec<{ batch: string; card_json: string; verdict_json: string }>(
+          `SELECT c.batch, card_json, verdict_json FROM yaynay_cards c JOIN yaynay_batches b ON b.batch = c.batch
+           WHERE verdict_json IS NOT NULL AND ${ANSWERED_AT} < ?
+           ORDER BY ${ANSWERED_AT} DESC, b.created_at DESC, b.rowid, seq LIMIT ?`,
+          before,
+          limit + 1,
+        )
+        .toArray()
+        .map((r) => ({ batch: r.batch, ...readCard(r) }));
       const answers = answered.slice(0, limit);
       return jsonResponse({ answers, next: answered.length > limit ? answers.at(-1)!.verdict!.at : undefined });
     }
@@ -1777,6 +1818,12 @@ function mp4SecondsFromBuffer(b: Uint8Array): number | null {
   return scale ? dur / scale : null;
 }
 
+function readCard(r: { card_json: string; verdict_json: string | null }) {
+  const card = JSON.parse(r.card_json) as Card;
+  if (r.verdict_json) card.verdict = JSON.parse(r.verdict_json) as Verdict;
+  return card;
+}
+
 function batchFinished(b: { cards: Card[] }) {
   return b.cards.length > 0 && b.cards.every((c) => c.verdict);
 }
@@ -1816,16 +1863,19 @@ function batchOverview(b: { batch: string; created: string; updated: string; sen
   };
 }
 
+const UNSENT_SHOWN_MS = 24 * 3600_000;
+const DELIVERED_SHOWN_MS = 15 * 60_000;
+
 function computeDelivery(b: { batch: string; cards: Card[]; sent?: string }, now: number, hasWaiter: boolean) {
   const pending = batchUndelivered(b);
   const last = b.cards.reduce((t, c) => (c.verdict?.flushed && c.verdict.flushed > t ? c.verdict.flushed : t), "");
   const delivered = last || undefined;
   if (!pending.length) {
-    return delivered && now - Date.parse(delivered) < 15 * 60_000
+    return delivered && now - Date.parse(delivered) < DELIVERED_SHOWN_MS
       ? { batch: b.batch, state: "delivered", pending: 0, delivered }
       : null;
   }
-  if (!pending.some((c) => now - Date.parse(c.verdict!.at) < 24 * 3600_000)) return null;
+  if (!pending.some((c) => now - Date.parse(c.verdict!.at) < UNSENT_SHOWN_MS)) return null;
   if (hasWaiter) {
     const due = batchReady(b, now) ? now : pausedAt(b);
     return { batch: b.batch, state: "sending", pending: pending.length, due: due ? new Date(Math.max(due, now)).toISOString() : undefined, delivered };
@@ -1833,20 +1883,23 @@ function computeDelivery(b: { batch: string; cards: Card[]; sent?: string }, now
   return { batch: b.batch, state: "saved", pending: pending.length, delivered };
 }
 
+function likeRate(yay: number, nay: number) {
+  return yay + nay ? Math.round((1000 * yay) / (yay + nay)) / 1000 : null;
+}
+
 function computeStats(batches: { cards: Card[] }[], channel?: string) {
   const cards = batches.flatMap((b) => b.cards).filter((c) => c.verdict && (!channel || c.channel === channel));
-  const rate = (yay: number, nay: number) => (yay + nay ? Math.round((1000 * yay) / (yay + nay)) / 1000 : null);
   return [...new Set(cards.map((c) => c.channel))].sort().map((ch) => {
     const mine = cards.filter((c) => c.channel === ch);
     const stages = STAGES.filter((s) => mine.some((c) => c.stage === s)).map((stage) => {
       const t = tally(mine.filter((c) => c.stage === stage));
-      return { stage, ...t, likeRate: rate(t.yay, t.nay) };
+      return { stage, ...t, likeRate: likeRate(t.yay, t.nay) };
     });
     const t = tally(mine);
     const reasons = new Map<string, number>();
     for (const c of mine) if (c.verdict?.verdict === "nay" && c.verdict.reason) reasons.set(c.verdict.reason, (reasons.get(c.verdict.reason) ?? 0) + 1);
     const nayReasons = [...reasons].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count).slice(0, 5);
-    return { channel: ch, stages, yay: t.yay, nay: t.nay, likeRate: rate(t.yay, t.nay), nayReasons };
+    return { channel: ch, stages, yay: t.yay, nay: t.nay, likeRate: likeRate(t.yay, t.nay), nayReasons };
   });
 }
 
