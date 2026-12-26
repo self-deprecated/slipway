@@ -19,6 +19,7 @@ import {
   MAX_IMAGE_BYTES,
   MAX_NOTE_IMAGE_BYTES,
   MAX_OPEN_NOTES,
+  MAX_R2_DELETE,
   MAX_VIDEO_BYTES,
   MAX_VIDEO_SECONDS,
   MAX_WORKSPACE_BYTES,
@@ -362,7 +363,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       .toArray();
     for (const { batch } of oldMedia) {
       const files = this.sql.exec<{ file: string }>("SELECT file FROM yaynay_media WHERE batch = ?", batch).toArray();
-      if (files.length) await this.env.BLOBS.delete(files.map((f) => this.yaynayMediaKey(wsId, batch, f.file)));
+      await this.deleteObjects(files.map((f) => this.yaynayMediaKey(wsId, batch, f.file)));
       this.sql.exec("DELETE FROM yaynay_media WHERE batch = ?", batch);
       this.sql.exec("UPDATE yaynay_batches SET media_purged = 1 WHERE batch = ?", batch);
     }
@@ -375,6 +376,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     for (const { batch } of oldBatches) {
       await this.removeBatchInternal(wsId, batch);
     }
+    // One scan for every app removed above. Always run it: an interrupted sweep is retried with those apps already gone.
     await this.gcBlobs(wsId);
     // Reschedule if anything still has an expiration.
     const remaining = this.sql
@@ -440,23 +442,34 @@ export class WorkspaceDO extends DurableObject<Env> {
     ws.close();
   }
 
-  private async gcBlobs(wsId: string) {
-    const unused = this.sql
-      .exec<{ sha256: string }>(
-        "SELECT b.sha256 FROM blobs b LEFT JOIN release_files rf ON rf.sha256 = b.sha256 WHERE rf.sha256 IS NULL AND b.created_at < ?",
-        Date.now() - 10 * 60_000, // keep fresh in-flight uploads for 10 min
-      )
-      .toArray();
-    if (!unused.length) return;
-    await this.env.BLOBS.delete(unused.map((u) => this.blobKey(wsId, u.sha256)));
-    for (const u of unused) this.sql.exec("DELETE FROM blobs WHERE sha256 = ?", u.sha256);
+  private async deleteObjects(keys: string[]) {
+    for (let i = 0; i < keys.length; i += MAX_R2_DELETE) await this.env.BLOBS.delete(keys.slice(i, i + MAX_R2_DELETE));
   }
 
+  /** Delete stored files that no release uses. Call it after removing releases or apps. */
+  private async gcBlobs(wsId: string) {
+    let unused: { sha256: string }[];
+    do {
+      // Look again before each group: a deploy may have started using some of these files meanwhile.
+      unused = this.sql
+        .exec<{ sha256: string }>(
+          "SELECT b.sha256 FROM blobs b LEFT JOIN release_files rf ON rf.sha256 = b.sha256 WHERE rf.sha256 IS NULL AND b.created_at < ? LIMIT ?",
+          Date.now() - 10 * 60_000, // keep fresh in-flight uploads for 10 min
+          MAX_R2_DELETE,
+        )
+        .toArray();
+      if (!unused.length) return;
+      await this.env.BLOBS.delete(unused.map((u) => this.blobKey(wsId, u.sha256)));
+      for (const u of unused) this.sql.exec("DELETE FROM blobs WHERE sha256 = ?", u.sha256);
+    } while (unused.length === MAX_R2_DELETE);
+  }
+
+  /** Leaves the app's stored files behind: call gcBlobs afterwards. */
   private async deleteAppInternal(wsId: string, name: string) {
     const noteImgs = this.sql
       .exec<{ id: string }>("SELECT id FROM feedback_notes WHERE app = ? AND has_image = 1", name)
       .toArray();
-    if (noteImgs.length) await this.env.BLOBS.delete(noteImgs.map((n) => this.noteImageKey(wsId, name, n.id)));
+    await this.deleteObjects(noteImgs.map((n) => this.noteImageKey(wsId, name, n.id)));
     this.sql.exec("DELETE FROM feedback_notes WHERE app = ?", name);
     this.sql.exec("DELETE FROM seen WHERE app = ?", name);
     this.sql.exec("DELETE FROM release_files WHERE app = ?", name);
@@ -464,12 +477,11 @@ export class WorkspaceDO extends DurableObject<Env> {
     this.sql.exec("DELETE FROM tickets WHERE app = ?", name);
     this.sql.exec("DELETE FROM shares WHERE app = ?", name);
     this.sql.exec("DELETE FROM apps WHERE name = ?", name);
-    await this.gcBlobs(wsId);
   }
 
   private async removeBatchInternal(wsId: string, batch: string) {
     const files = this.sql.exec<{ file: string }>("SELECT file FROM yaynay_media WHERE batch = ?", batch).toArray();
-    if (files.length) await this.env.BLOBS.delete(files.map((f) => this.yaynayMediaKey(wsId, batch, f.file)));
+    await this.deleteObjects(files.map((f) => this.yaynayMediaKey(wsId, batch, f.file)));
     this.sql.exec("DELETE FROM yaynay_media WHERE batch = ?", batch);
     this.sql.exec("DELETE FROM yaynay_cards WHERE batch = ?", batch);
     this.sql.exec("DELETE FROM yaynay_batches WHERE batch = ?", batch);
@@ -769,6 +781,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     if (!seg2 && method === "DELETE") {
       if (caller.person) throw new HttpError(403, "the iPhone app cannot remove apps");
       await this.deleteAppInternal(caller.workspaceId, name);
+      await this.gcBlobs(caller.workspaceId);
       return jsonResponse({ removed: name });
     }
 
@@ -1244,7 +1257,7 @@ export class WorkspaceDO extends DurableObject<Env> {
         .slice(KEEP_DONE_NOTES);
       if (old.length) {
         const imgs = old.filter((o) => o.has_image).map((o) => this.noteImageKey(caller.workspaceId, app, o.id));
-        if (imgs.length) await this.env.BLOBS.delete(imgs);
+        await this.deleteObjects(imgs);
         for (const o of old) this.sql.exec("DELETE FROM feedback_notes WHERE id = ?", o.id);
       }
       return jsonResponse({ done });
