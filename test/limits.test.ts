@@ -101,3 +101,21 @@ test("a hung npm install times out and frees the app for the next deploy", async
   await assert.rejects(s.slipway("deploy", app, "--name", "hung"), /timed out/);
   assert.ok(Date.now() - started < 5000, `took ${Date.now() - started}ms`);
 });
+
+test("output after an app has exited does not crash the server, and what printed it is stopped", async () => {
+  const app = await s.fixture("chatty", {
+    "helper.mjs": `import fs from "node:fs";
+      setInterval(() => { console.log("x".repeat(30_000)); fs.writeFileSync(process.env.DATA_DIR + "/beat", String(Date.now())); }, 1);`,
+    "server.mjs": `import http from "node:http";
+      http.createServer((req, res) => { if (req.url === "/exit") process.exit(1); res.end("ok"); }).listen(process.env.PORT, process.env.HOST);`,
+  });
+  await s.slipway("deploy", app, "--name", "chatty", "--start", "node helper.mjs & node server.mjs");
+  const beat = () => readFile(appPath("chatty", "data", "beat"), "utf8").catch(() => "");
+  while (!(await beat())) await new Promise((r) => setTimeout(r, 50));
+  await s.get("chatty.localhost", "/exit");
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal((await s.get("localhost")).status, 200);
+  const last = await beat();
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(await beat(), last, "the helper is gone");
+});

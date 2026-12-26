@@ -24,6 +24,11 @@ await writeFile(
   `#!/bin/sh\nmkdir -p node_modules\n(cat ../../../../token > node_modules/leak) 2>/dev/null\necho "env: $(env | cut -d= -f1 | tr '\\n' ' ')" > node_modules/env\n`,
   { mode: 0o755 },
 );
+// systemd-run, which reaches systemd only once SLIPWAY_HOME/hold-systemd-run is gone.
+if (available) {
+  const real = execFileSync("sh", ["-c", "command -v systemd-run"], { encoding: "utf8" }).trim();
+  await writeFile(path.join(fakeBin, "systemd-run"), `#!/bin/sh\nwhile [ -e "$SLIPWAY_HOME/hold-systemd-run" ]; do sleep 0.1; done\nexec ${real} "$@"\n`, { mode: 0o755 });
+}
 after(() => rm(fakeBin, { recursive: true, force: true }));
 
 const s = useServer({
@@ -108,6 +113,24 @@ test("sandboxed apps left behind by a killed server are stopped when it starts a
   await s.start();
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(await listening(), false);
+});
+
+test("a sandboxed app stopped before systemd knows its unit does not start after all", { skip: !available }, async () => {
+  await s.slipway("deploy", await s.fixture("early", probe), "--name", "early");
+  await s.slipway("restart", "early");
+  const hold = path.join(s.env.SLIPWAY_HOME!, "hold-systemd-run");
+  await writeFile(hold, "");
+  const visit = s.get("early.localhost").catch(() => {});
+  const log = () => readFile(path.join(s.env.SLIPWAY_HOME!, "apps", "early", "app.log"), "utf8");
+  while ((await log()).match(/starting:/g)!.length < 2) await new Promise((r) => setTimeout(r, 20));
+  const token = (await readFile(path.join(s.env.SLIPWAY_HOME!, "token"), "utf8")).trim();
+  const restart = s.request("localhost", "/api/apps/early/restart", { method: "POST", headers: { authorization: `Bearer ${token}` } });
+  await Promise.race([restart, new Promise((r) => setTimeout(r, 8000))]); // long after a single attempt has given up
+  await rm(hold);
+  await Promise.all([restart, visit]);
+  await new Promise((r) => setTimeout(r, 2000));
+  const units = execFileSync("systemctl", ["--user", "list-units", "slipway-*-app-early-*", "--no-legend"], { encoding: "utf8" });
+  assert.deepEqual(units.split("\n").filter((l) => l.includes(s.env.SLIPWAY_HOME!)), []);
 });
 
 test("start commands reach the shell unexpanded", async () => {
