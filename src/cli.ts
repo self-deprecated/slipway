@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { config, configFile } from "./config.ts";
 import { connect, destinations } from "./connect.ts";
@@ -137,29 +138,106 @@ function fail(msg: string): never {
   process.exit(1);
 }
 
-async function api(method: string, route: string, init: { body?: Buffer; headers?: Record<string, string> } = {}) {
+type Init = { body?: Buffer; headers?: Record<string, string>; signal?: AbortSignal };
+
+async function api(method: string, route: string, init: Init = {}) {
   return (await call(method, route, init)).text();
 }
 
-async function call(method: string, route: string, init: { body?: Buffer; headers?: Record<string, string> } = {}) {
+async function call(method: string, route: string, init: Init = {}) {
   let res: Response;
   try {
-    res = await fetch(new URL(route, config.apiUrl), {
-      method,
-      body: init.body && new Uint8Array(init.body),
-      headers: { authorization: `Bearer ${token()}`, ...init.headers },
-    });
+    res = await send(method, route, init);
   } catch (err) {
-    fail(`cannot reach ${config.apiUrl} (${(err as Error).cause ?? err}). Check your connection.`);
+    fail(unreachable(err));
   }
-  if (!res.ok) {
-    let msg = await res.text();
+  return res.ok ? res : refused(res);
+}
+
+const send = (method: string, route: string, init: Init) =>
+  fetch(new URL(route, config.apiUrl), {
+    method,
+    body: init.body && new Uint8Array(init.body),
+    headers: { authorization: `Bearer ${token()}`, ...init.headers },
+    signal: init.signal,
+  });
+
+const unreachable = (err: unknown) => `cannot reach ${config.apiUrl} (${(err as Error).cause ?? err}). Check your connection.`;
+
+async function refused(res: Response): Promise<never> {
+  let msg = await res.text().catch(() => "");
+  try {
+    msg = JSON.parse(msg).error;
+  } catch {}
+  fail(`${res.status}: ${msg}`);
+}
+
+// The connection dropped before the whole answer came, or a proxy says the server is away. What was asked may
+// have been done all the same.
+class Unanswered extends Error {}
+const AWAY = [502, 503, 504, 520, 521, 522, 523, 524];
+
+/** The body of the answer. Throws Unanswered for the caller to try again; fails for anything trying again won't change. */
+async function ask(method: string, route: string, init: Init = {}, otherwise?: { status: number; body: string }) {
+  token(); // without one, fail before a try is made of it
+  try {
+    const res = await send(method, route, init);
+    if (AWAY.includes(res.status)) throw new Unanswered(`${res.status} from ${config.apiUrl}`);
+    if (res.status === otherwise?.status) return otherwise.body;
+    return res.ok ? await res.text() : await refused(res);
+  } catch (err) {
+    throw err instanceof Unanswered ? err : new Unanswered(unreachable(err));
+  }
+}
+
+/** Half a second, then twice as long each time up to 30 s, and never quite when every other client does. */
+const backOff = (tries: number) => Math.min(30_000, 500 * 2 ** (tries - 1)) * (0.75 + Math.random() / 2);
+const TRIES = 6; // for a request someone is watching: about 15 s
+
+/** For requests that do no harm twice. */
+async function persist(...args: Parameters<typeof ask>) {
+  for (let tries = 1; ; tries++) {
     try {
-      msg = JSON.parse(msg).error;
-    } catch {}
-    fail(`${res.status}: ${msg}`);
+      return await ask(...args);
+    } catch (err) {
+      if (tries === TRIES) fail((err as Error).message);
+      await sleep(backOff(tries));
+    }
   }
-  return res;
+}
+
+/**
+ * Asks again until `done`, or until --timeout has passed: in rounds of 4 minutes, within fetch's 5-minute limit for
+ * response headers. A dropped connection or a server that restarts doesn't end the wait. `done` hears of one, as the
+ * reply that got lost may have been the one waited for. The server answers a request it already read that for only at the
+ * end of a round, so the first after a drop is short, and so are those of the next minute: Cloud may still be
+ * working on the request that was cut off.
+ */
+async function waitUntil(first: any, timeout: string | undefined, route: (seconds: number) => string, done: (reply: any, dropped: boolean) => boolean) {
+  const deadline = Date.now() + (timeout ? parseDuration(timeout, "--timeout") : Infinity) * 1000;
+  let reply = first;
+  let dropped = 0; // when, last
+  let tries = 0;
+  while (!done(reply, dropped > 0) && Date.now() < deadline) {
+    const round = tries ? 1 : Date.now() - dropped < 60_000 ? 5 : 240;
+    const seconds = Math.max(1, Math.min(round, Math.ceil((deadline - Date.now()) / 1000)));
+    const asked = Date.now();
+    try {
+      // The signal is for a connection that died without a word, as when a laptop slept.
+      reply = JSON.parse(await ask("GET", route(seconds), { signal: AbortSignal.timeout((seconds + 30) * 1000) }));
+      if (tries) console.error("slipway: connected again");
+      tries = 0;
+    } catch (err) {
+      if (!(err instanceof Unanswered)) throw err;
+      dropped = Date.now();
+      if (dropped - asked > 60_000) tries = 0; // it was connected until now
+      if (!tries++) console.error(`slipway: ${err.message} Still waiting; trying again until it's back.`);
+      const pause = backOff(tries);
+      if (Date.now() + pause >= deadline) fail(err.message);
+      await sleep(pause);
+    }
+  }
+  return reply;
 }
 
 function defaultName(dir: string): string {
@@ -224,12 +302,13 @@ async function deployManifest(
   const files = collectStaticFiles(dir, ignoreFile);
   if (!files.length) fail(`no files to deploy in ${dir}`);
   const manifest = files.map(({ path: p, sha256, size }) => ({ path: p, sha256, size }));
-  const check = JSON.parse(
-    await api("POST", `${appRoute(name)}/manifest`, {
-      body: Buffer.from(JSON.stringify({ files: manifest, meta, ttl: ttlSeconds })),
-      headers: { "content-type": "application/json" },
-    }),
-  ) as { missing: string[] };
+  const release = { body: Buffer.from(JSON.stringify({ files: manifest, meta, ttl: ttlSeconds })), headers: { "content-type": "application/json" } };
+  const releases = async (): Promise<(Record<string, unknown> & { id: string })[]> =>
+    JSON.parse(await persist("GET", `${appRoute(name)}/releases`, {}, { status: 404, body: "[]" })); // a new app
+  const [earlier, check] = await Promise.all([
+    releases().then((all) => new Set(all.map((r) => r.id))),
+    persist("POST", `${appRoute(name)}/manifest`, release).then((text) => JSON.parse(text) as { missing: string[] }),
+  ]);
   const byHash = new Map(files.map((f) => [f.sha256, f]));
   const missing = [...new Set(check.missing)];
   // Upload missing blobs with bounded concurrency (6 at a time).
@@ -238,19 +317,27 @@ async function deployManifest(
       missing.slice(i, i + 6).map(async (sha) => {
         const f = byHash.get(sha);
         if (!f) return;
-        await api("PUT", `/api/blobs/${sha}`, {
+        await persist("PUT", `/api/blobs/${sha}`, {
           body: readFileSync(f.abs),
           headers: { "content-type": "application/octet-stream" },
         });
       }),
     );
   }
-  return JSON.parse(
-    await api("POST", `${appRoute(name)}/releases`, {
-      body: Buffer.from(JSON.stringify({ files: manifest, meta, ttl: ttlSeconds })),
-      headers: { "content-type": "application/json" },
-    }),
-  );
+  // Not to be done twice: when no answer comes, look for the release before asking for it again.
+  for (let tries = 1; ; tries++) {
+    try {
+      return JSON.parse(await ask("POST", `${appRoute(name)}/releases`, release));
+    } catch (err) {
+      if (!(err instanceof Unanswered)) throw err;
+      if (tries === TRIES) fail(err.message);
+      await sleep(backOff(tries));
+      const ours = (r: Record<string, unknown>) => ["sha", "branch", "subject", "message", "agent"].every((k) => (r[k] ?? "") === String(meta[k] ?? "").trim());
+      const made = (await releases()).find((r) => !earlier.has(r.id) && ours(r));
+      const app = made && JSON.parse(await persist("GET", "/api/apps")).find((a: { name: string }) => a.name === name);
+      if (app) return { name, url: app.url, kind: "static", release: made.id, expiresAt: app.expiresAt };
+    }
+  }
 }
 
 // `ignoreFile`: the project's .slipwayignore (which stays behind when a build is staged).
@@ -462,13 +549,14 @@ async function yaynayCommand(positionals: string[], values: Record<string, any>)
   }
   if (sub === "wait") {
     if (!arg) fail("usage: slipway yaynay wait <batch> [--timeout 30m] [--json]");
-    // In rounds of 4 minutes, within fetch's 5-minute limit for response headers.
-    const deadline = Date.now() + (values.timeout ? parseDuration(values.timeout, "--timeout") : Infinity) * 1000;
-    let b = JSON.parse(await api("GET", batchRoute(arg) + "?wait=0"));
-    while (!b.ready && Date.now() < deadline) {
-      const wait = Math.max(1, Math.min(240, Math.ceil((deadline - Date.now()) / 1000)));
-      b = JSON.parse(await api("GET", `${batchRoute(arg)}?wait=${wait}`));
-    }
+    const first = JSON.parse(await api("GET", batchRoute(arg) + "?wait=0"));
+    // Answers count as read once the server replies, even if that reply never arrives.
+    const read = (batch: any) => batch.list.flatMap((c: any) => (c.verdict?.flushed ? [`${c.id} ${c.verdict.at}`] : []));
+    const before = read(first);
+    const b = await waitUntil(first, values.timeout, (seconds) => `${batchRoute(arg)}?wait=${seconds}`, (now, dropped) => {
+      if (dropped && read(now).some((answer: string) => !before.includes(answer))) now.ready = true;
+      return now.ready;
+    });
     if (values.json) {
       const { list, summary: _, ...rest } = b;
       const verdicts = list.map((c: any) => ({
@@ -576,12 +664,15 @@ async function copyCommand(positionals: string[], values: Record<string, any>) {
     if (!id) fail(`usage: slipway copy ${sub} <id>${sub === "wait" ? " [--timeout 30m]" : ""} [--json]`);
     let item = JSON.parse(await api("GET", route(id)));
     if (sub === "wait") {
-      // In rounds of 4 minutes, within fetch's 5-minute limit for response headers.
-      const deadline = Date.now() + (values.timeout ? parseDuration(values.timeout, "--timeout") : Infinity) * 1000;
-      while (!item.read && Date.now() < deadline) {
-        const wait = Math.max(1, Math.min(240, Math.ceil((deadline - Date.now()) / 1000)));
-        item = JSON.parse(await api("GET", `${route(id)}?wait=${wait}`));
-      }
+      const before = item.delivered?.at;
+      item = await waitUntil(item, values.timeout, (seconds) => `${route(id)}?wait=${seconds}`, (now, dropped) => {
+        // Read by a request whose reply never arrived. What it said is in the item, if not in the same words.
+        if (dropped && !now.read && now.delivered && now.delivered.at !== before) {
+          now.read = true;
+          now.message ??= `The owner ${now.approved ? `approved revision ${now.approved.revision}; it is final` : "reopened this copy; it is not final any more"}.\n\n${now.revisions.at(-1).text}`;
+        }
+        return now.read;
+      });
     }
     if (values.json) console.log(JSON.stringify(item, null, 2));
     else {
@@ -757,13 +848,9 @@ async function main() {
         console.log(values.json ? result.trim() : `marked ${JSON.parse(result).done} notes on ${name} done`);
         break;
       }
-      // Waiting polls in rounds of 4 minutes, within fetch's 5-minute limit for response headers.
-      const deadline = Date.now() + (values.timeout ? parseDuration(values.timeout, "--timeout") : Infinity) * 1000;
-      let notes = JSON.parse(await api("GET", `${appRoute(name)}/feedback?state=sent`));
-      while (values.wait && !notes.length && Date.now() < deadline) {
-        const wait = Math.max(1, Math.min(240, Math.ceil((deadline - Date.now()) / 1000)));
-        notes = JSON.parse(await api("GET", `${appRoute(name)}/feedback?state=sent&wait=${wait}`));
-      }
+      const route = `${appRoute(name)}/feedback?state=sent`;
+      let notes = JSON.parse(await api("GET", route));
+      if (values.wait) notes = await waitUntil(notes, values.timeout, (seconds) => `${route}&wait=${seconds}`, (now) => now.length > 0);
       if (values.wait && !notes.length) fail(`no notes on ${name} after ${values.timeout}`);
       // Screenshots go to files, so an agent can look at them.
       const dir = values.images ?? path.join(os.tmpdir(), `slipway-feedback-${name}`);
