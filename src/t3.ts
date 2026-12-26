@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { config } from "./config.ts";
 
 function t3(args: string[], input?: string): Promise<string> {
@@ -44,8 +45,10 @@ const NodeWebSocket = WebSocket as typeof import("undici-types").WebSocket;
 // The CLI can only queue for a busy thread. T3's orchestration v2 API can move that
 // same message into a running turn without creating a second copy.
 async function promote(socket: InstanceType<typeof NodeWebSocket>, threadId: string, queuedRunId: string) {
-  const call = <T>(id: string, tag: string, payload: object) =>
+  let calls = 0;
+  const call = <T>(tag: string, payload: object) =>
     new Promise<T>((resolve, reject) => {
+      const id = String(++calls);
       socket.onerror = socket.onclose = () => reject(new Error("Lost connection to T3"));
       socket.onmessage = ({ data }) => {
         try {
@@ -62,16 +65,24 @@ async function promote(socket: InstanceType<typeof NodeWebSocket>, threadId: str
       };
       const send = () => socket.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
       if (socket.readyState === WebSocket.OPEN) send();
-      else socket.onopen = send;
+      else if (socket.readyState === WebSocket.CONNECTING) socket.onopen = send;
+      else reject(new Error("Lost connection to T3")); // closed between two calls
     });
 
-  const { runs } = await call<{ runs: Run[] }>("1", "orchestration.getThreadProjection", { threadId, fields: ["runs"] });
-  if (!runs.some((r) => r.id === queuedRunId && r.status === "queued")) return; // already started, promoted or cancelled
-  const active = runs.find((r) => r.status === "running") ?? runs.findLast((r) => ["preparing", "starting", "waiting"].includes(r.status));
-  if (!active || !/(^|-)astra($|-)/i.test(active.modelSelection.model)) return;
-  if (!active.modelSelection.options?.some((o) => o.id === "reasoningEffort" && o.value === "persistent")) return;
-  if (active.status !== "running") throw new Error("Persistent Astra is not ready for the queued summary yet");
-  await call("2", "orchestration.dispatchCommand", {
+  // While the run is still starting, look again each second for up to 10 s, then leave it to the
+  // caller's retry. Every look checks again that there is still something to move, and where to.
+  let active: Run | undefined;
+  for (let look = 0; ; look++) {
+    const { runs } = await call<{ runs: Run[] }>("orchestration.getThreadProjection", { threadId, fields: ["runs"] });
+    if (!runs.some((r) => r.id === queuedRunId && r.status === "queued")) return; // already started, promoted or cancelled
+    active = runs.find((r) => r.status === "running") ?? runs.findLast((r) => ["preparing", "starting", "waiting"].includes(r.status));
+    if (!active || !/(^|-)astra($|-)/i.test(active.modelSelection.model)) return;
+    if (!active.modelSelection.options?.some((o) => o.id === "reasoningEffort" && o.value === "persistent")) return;
+    if (active.status === "running") break;
+    if (look === 10) throw new Error("Persistent Astra is not ready for the queued summary yet");
+    await sleep(1000);
+  }
+  await call("orchestration.dispatchCommand", {
     type: "queued-message.promote-to-steer",
     commandId: randomUUID(),
     threadId,

@@ -6,7 +6,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { useServer } from "./helpers.ts";
 
 const home = mkdtempSync(path.join(os.tmpdir(), "slipway-queue-"));
@@ -21,11 +21,28 @@ const s = useServer({ SLIPWAY_T3_BIN: bin, T3CODE_HOME: home, SLIPWAY_YAYNAY_IDL
 
 const commands: Record<string, unknown>[] = [];
 let refuse = false;
+// Threads whose persistent run is still starting: what each look at the runs finds (the last one repeats).
+type Look = { active?: string; model?: string; queued?: string; hangUp?: boolean };
+const starting: Record<string, Look[]> = {
+  soon: [{}, {}, { active: "running" }],
+  finished: [{}, { queued: "running", active: "completed" }],
+  cancelled: [{}, { queued: "cancelled" }],
+  replaced: [{}, { active: "running", model: "gpt-6.3" }],
+  closed: [{ hangUp: true }],
+  never: [{}],
+};
+const looks: Record<string, number> = {};
 function reply({ id, tag, payload }: { id: string; tag: string; payload: Record<string, string> }) {
   const thread = payload.threadId;
   let value: unknown;
   if (tag === "orchestration.getThreadProjection") {
     assert.deepEqual(payload.fields, ["runs"]);
+    if (starting[thread]) {
+      const look = starting[thread][Math.min((looks[thread] = (looks[thread] ?? 0) + 1), starting[thread].length) - 1];
+      const modelSelection = { model: look.model ?? "gpt-6.3-astra", options: [{ id: "reasoningEffort", value: "persistent" }] };
+      const runs = [{ id: "active", status: look.active ?? "starting", modelSelection }, { id: "queued-" + thread, status: look.queued ?? "queued", modelSelection }];
+      return { _tag: "Exit", requestId: id, exit: { _tag: "Success", value: { runs } }, hangUp: look.hangUp };
+    }
     const options = [{ id: "reasoningEffort", value: thread === "ordinary" ? "high" : "persistent" }];
     value = { runs: [
       { id: "unrelated", status: "queued" },
@@ -59,9 +76,11 @@ server.on("upgrade", (req, socket) => {
     const data = buf.subarray(start, start + length);
     for (let i = 0; i < length; i++) data[i] ^= buf[start - 4 + i % 4];
     buf = buf.subarray(start + length);
-    const body = Buffer.from(JSON.stringify(reply(JSON.parse(data.toString()))));
+    const { hangUp, ...answer } = reply(JSON.parse(data.toString())) as { hangUp?: boolean };
+    const body = Buffer.from(JSON.stringify(answer));
     const head = body.length < 126 ? [129, body.length] : [129, 126, body.length >> 8, body.length & 255];
     socket.write(Buffer.concat([Buffer.from(head), body]));
+    if (hangUp) socket.end();
   });
 });
 
@@ -83,6 +102,7 @@ async function answer(thread: string) {
     method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ verdict: "yay" }),
   });
   assert.equal(res.status, 200);
+  return cards[0].id as string;
 }
 
 async function send(thread: string) {
@@ -118,4 +138,51 @@ test("Persistent Astra gets just the queued summary, retrying promotion after re
     });
   }
   assert.equal(readFileSync(path.join(home, "sent"), "utf8").match(/Yay\/Nay: persistent/g)?.length, 1);
+});
+
+describe("a persistent run that is still starting", { concurrency: true }, () => {
+  const sentTo = (thread: string) => readFileSync(path.join(home, "sent"), "utf8").match(new RegExp(`Yay/Nay: ${thread}`, "g"))?.length;
+  const moved = (thread: string) => commands.filter((c) => c.threadId === thread);
+
+  test("gets the queued summary as soon as it runs, once", async () => {
+    await answer("soon");
+    assert.equal((await send("soon")).state, "delivered");
+    assert.equal(looks.soon, 3);
+    assert.equal(moved("soon").length, 1);
+    assert.equal(moved("soon")[0].unattended, true);
+    assert.equal(sentTo("soon"), 1);
+  });
+
+  test("moves nothing when it finishes, or the message or model changes, meanwhile", async () => {
+    await Promise.all(["finished", "cancelled", "replaced"].map(async (thread) => {
+      await answer(thread);
+      assert.equal((await send(thread)).state, "delivered");
+      assert.equal(looks[thread], 2);
+      assert.deepEqual(moved(thread), []);
+      assert.equal(sentTo(thread), 1);
+    }));
+  });
+
+  test("fails at once when T3 hangs up meanwhile", async () => {
+    await answer("closed");
+    const started = Date.now();
+    const { state, error } = await send("closed");
+    assert.deepEqual([state, error], ["failed", "Lost connection to T3"]);
+    assert.ok(Date.now() - started < 12_000); // not the 15 s limit
+    assert.equal(looks.closed, 1);
+  });
+
+  test("keeps the back-off when it never gets ready, and undo doesn't wait for it", async () => {
+    const id = await answer("never");
+    let done = false;
+    const sending = send("never").finally(() => (done = true));
+    while (!looks.never) await new Promise((r) => setTimeout(r, 20));
+    const undo = await s.request("localhost", `/yaynay/api/batches/never/cards/${id}/verdict`, { method: "DELETE", headers: { "content-type": "application/json" } });
+    assert.equal(undo.status, 200);
+    assert.equal(done, false);
+    await sending;
+    assert.equal(looks.never, 11);
+    assert.deepEqual(moved("never"), []);
+    assert.equal(sentTo("never"), 1);
+  });
 });
