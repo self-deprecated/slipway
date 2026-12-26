@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
 
 // Newer than this package's Node types.
-const { registerHooks } = process.getBuiltinModule("node:module") as any;
-const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as any;
+const { registerHooks } = (process as any).getBuiltinModule("node:module");
+const { DatabaseSync } = (process as any).getBuiltinModule("node:sqlite");
 
 // Run the real Durable Object on Node, with SQLite in memory.
 registerHooks({
@@ -33,7 +33,7 @@ function open() {
     if (/^\s*CREATE/.test(sql)) return db.exec(sql);
     const rows = db.prepare(sql).all(...args);
     ran.push({ sql, args, rows: rows.length });
-    return { toArray: () => rows };
+    return { toArray: () => rows, one: () => rows[0] };
   };
   const ctx = {
     storage: { sql: { exec }, setAlarm: async () => {} },
@@ -163,7 +163,7 @@ test("a delivery shows for a day while unsent and 15 minutes once delivered, how
   mock.timers.tick(1);
   assert.deepEqual(await deliveries(), []);
   mock.timers.tick(2 * DAY);
-  await agent("GET", "batches/one"); // the agent collects it three days late
+  await agent("GET", "batches/one?wait=0"); // the agent collects it three days late
   assert.deepEqual(await deliveries(), ["one delivered 0"]);
   mock.timers.tick(15 * MIN - 1);
   assert.deepEqual(await deliveries(), ["one delivered 0"]);

@@ -32,6 +32,7 @@ import { type Access, isOwner, mayView, PROXY_HEADER, type Viewer, viewerOf } fr
 import { addPerson, newCode, readPeople, redeem, removePerson } from "./people.ts";
 import { addDevice, type Notification, pushAll, removeDevice, removeDevices } from "./push.ts";
 import * as copy from "./copy.ts";
+import { checkThread, nativeAgent, sendReview } from "./agents.ts";
 import { promotePersistent, sendSummary, t3Send } from "./t3.ts";
 import * as yaynay from "./yaynay.ts";
 
@@ -1599,6 +1600,17 @@ function flush(batch: string): Promise<string[]> {
     let error = "";
     for (const { thread, cards, queuedRunId } of yaynay.unflushed(b)) {
       try {
+        const agent = nativeAgent(thread);
+        if (agent) {
+          await withLock(`\0adapter:${agent}`, async () => {
+            const group = await yaynayLock(batch, () => yaynay.reserveReview(batch, cards));
+            if (!group.cards.length) return;
+            await sendReview(thread, yaynay.summary(b, group.cards, true), ["yaynay", batch, group.reviewId]);
+            await yaynayLock(batch, () => yaynay.markFlushed(batch, group.cards));
+            if (!reached.includes(thread)) reached.push(thread);
+          });
+          continue;
+        }
         const runId = queuedRunId ?? (await sendSummary(thread, yaynay.summary(b, cards)));
         if (runId) {
           // Save T3's receipt first. A retry (even after restart) can only move the existing message.
@@ -1695,7 +1707,7 @@ async function handleYaynay(req: http.IncomingMessage, res: http.ServerResponse,
   if (resource === "cards" && !batchName && method === "POST") {
     agentOnly();
     const body = (await readJson(req)) as { thread?: unknown; cards?: unknown };
-    const thread = yaynay.checkThread(body.thread);
+    const thread = checkThread(body.thread);
     if (!Array.isArray(body.cards) || !body.cards.length || body.cards.length > 100) throw new HttpError(400, 'expected {"cards": [...]} with 1-100 cards');
     const checked = body.cards.map((c, i) => {
       try {
@@ -1839,7 +1851,17 @@ function copyTick(id: string): Promise<copy.Item | null> {
     let error = "";
     for (const message of item.thread ? item.outbox : []) {
       try {
-        await t3Send(item.thread!, message.text);
+        const agent = nativeAgent(item.thread!);
+        if (agent) {
+          const sent = await withLock(`\0adapter:${agent}`, async () => {
+            // A wait, revision or take-back can retire this round while another send is running.
+            const fresh = await copy.readItem(id);
+            if (fresh?.thread !== item.thread || !fresh?.outbox.some((m) => m.at === message.at && m.kind === message.kind)) return false;
+            await sendReview(item.thread!, message.text, ["copy", id, message.kind, message.at]);
+            return true;
+          });
+          if (!sent) continue;
+        } else await t3Send(item.thread!, message.text);
         await copyLock(id, async () => {
           const it = await copy.readItem(id);
           if (!it) return;

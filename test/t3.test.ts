@@ -7,6 +7,8 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
+import { config } from "../src/config.ts";
+import { t3Send } from "../src/t3.ts";
 import { useServer } from "./helpers.ts";
 
 const home = mkdtempSync(path.join(os.tmpdir(), "slipway-queue-"));
@@ -91,6 +93,33 @@ async function send(thread: string) {
   });
   return JSON.parse(res.body).delivery;
 }
+
+test("delivery prefers the running T3, falling back only when the helper is absent", async (t) => {
+  const dir = path.join(home, "bin");
+  mkdirSync(dir);
+  const originalPath = process.env.PATH!;
+  const originalBin = config.t3Bin;
+  t.after(() => {
+    process.env.PATH = originalPath;
+    config.t3Bin = originalBin;
+  });
+  process.env.PATH = dir;
+  config.t3Bin = undefined;
+  const stub = (name: string, script: string) =>
+    writeFileSync(path.join(dir, name), "#!/bin/sh\n" + script, { mode: 0o755 });
+  stub("t3", 'read -r message; echo "default $message"');
+  assert.equal(await t3Send("thread", "feedback\n"), "default feedback\n");
+
+  stub("t3-running", 'read -r message; echo "running $message"');
+  assert.equal(await t3Send("thread", "feedback\n"), "running feedback\n");
+  stub("t3-running", 'echo "send failed"; exit 1');
+  await assert.rejects(t3Send("thread", "feedback"), /t3-running exited 1: send failed/);
+
+  config.t3Bin = "t3";
+  assert.equal(await t3Send("thread", "feedback\n"), "default feedback\n");
+  config.t3Bin = "missing";
+  await assert.rejects(t3Send("thread", "feedback"), /ENOENT/);
+});
 
 test("ordinary turns keep their queue and a message that already left it stays alone", async () => {
   for (const thread of ["ordinary", "gone"]) {
