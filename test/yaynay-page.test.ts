@@ -17,14 +17,18 @@ class Node {
   constructor(tag: string) {
     this.tag = tag;
   }
+  loads = 0;
   setAttribute(k: string, v: string) {
     this.attrs[k] = v;
+    if (k === "src") this.complete = !++this.loads; // starts loading
   }
   getAttribute(k: string) {
     return this.attrs[k] ?? null;
   }
-  addEventListener(type: string, fn: () => void) {
-    (this.on[type] ??= new Set()).add(fn);
+  addEventListener(type: string, fn: () => void, { once = false } = {}) {
+    const set = (this.on[type] ??= new Set());
+    const run = () => (set.delete(run), fn());
+    set.add(once ? run : fn);
   }
   append(...nodes: Node[]) {
     this.children.push(...nodes);
@@ -89,9 +93,13 @@ async function open(cards: Card[], { saveData = false, hidden = false } = {}) {
     // What's fetched for later: images made that aren't on the page. `since` skips the ones already seen.
     ahead: (since = 0) => images.slice(since).filter((i) => !main().includes(i)).map(file),
     made: () => images.length,
+    shown: () => main().map((m) => ({ file: file(m), loads: m.loads })),
     held: () => [...(run("ahead") as Node[])].map(file),
     async settle(type = "load") {
-      for (const m of main()) {
+      const shown = main();
+      // One download serves every image with its address, so a preload the card opened on ends with it.
+      for (const i of images) if (shown.some((m) => m.attrs.src === i.attrs.src)) i.complete = true;
+      for (const m of shown) {
         m.complete = true;
         for (const fn of m.on[m.tag === "video" && type === "load" ? "loadedmetadata" : type] ?? []) fn();
       }
@@ -121,6 +129,18 @@ test("a card whose image fails still gets the next one ready", async () => {
   const p = await open(deck(2));
   await p.settle("error");
   assert.deepEqual(p.ahead(), ["1.png"]);
+});
+
+test("a card that opens on a preload that then fails asks for its image once more", async () => {
+  const p = await open(deck(3));
+  await p.settle();
+  await p.answer(); // 1.png is still on its way
+  await p.settle("error");
+  assert.deepEqual(p.shown(), [{ file: "1.png", loads: 2 }]);
+  assert.deepEqual(p.held(), ["1.png"]); // the next card still waits for this one
+  await p.settle("error");
+  assert.deepEqual(p.shown(), [{ file: "1.png", loads: 2 }]); // once, not for ever
+  assert.deepEqual(p.held(), ["2.png"]);
 });
 
 test("drawing the card again doesn't fetch the next one again", async () => {
