@@ -72,6 +72,7 @@ type Manifest = { start?: string; healthPath?: string; idleMinutes?: number; all
 // `sockets` open WebSockets; with neither for `idleMs`, the process is stopped. Sandboxed
 // processes run in the systemd `unit`; `child` is then the `systemd-run` attached to it.
 type Running = {
+  release: string;
   child: ChildProcess;
   unit?: string;
   port: number;
@@ -83,6 +84,12 @@ type Running = {
 };
 
 const running = new Map<string, Running>();
+
+// The process a new release has replaced, per app, while it answers its last requests and stops.
+// Deploys reply without waiting for it. Whatever changes or stops the app next, or touches its
+// data, waits for `gone`, so there is at most one per app.
+const retiring = new Map<string, { release: string; gone: Promise<void> }>();
+let shuttingDown = false;
 
 // Recent crashes, per app. Three within a minute back the app off: requests get a 503
 // instead of restarting it, for 5s doubling up to 5 minutes. A deploy or restart clears it.
@@ -567,6 +574,7 @@ async function spawnApp(name: string, manifest: Manifest, cwd: string): Promise<
   // During a switch-over two releases run at once, so each process has its own pid file.
   const pidFile = path.join(appDir(name), `pid-${child.pid}`);
   const entry: Running = {
+    release: path.basename(cwd),
     child,
     unit,
     port,
@@ -599,10 +607,11 @@ function settle(name: string, entry: Running) {
   }, entry.idleMs).unref();
 }
 
-function stop(name: string): Promise<void> {
+// Stop an app: its live process, and the one that it replaced, if that is still finishing.
+async function stop(name: string): Promise<void> {
   const entry = running.get(name);
   running.delete(name);
-  return entry ? stopEntry(entry) : Promise.resolve();
+  await Promise.all([entry && stopEntry(entry), retiring.get(name)?.gone]);
 }
 
 // Stop an app's whole process group and wait until all of it has exited. `sh -c` may exit
@@ -751,6 +760,7 @@ async function deployLocked(name: string, req: http.IncomingMessage, caller: Cal
       }
     }
     await claim(caller, name); // checked again under the lock: another token may have just created it
+    await retired(name); // the last deploy's; the upload and npm install needn't wait for it
     await snapshotData(name);
     const result = await activate(name, releaseDir);
     await prune(name);
@@ -794,17 +804,30 @@ async function activate(name: string, releaseDir: string) {
   const tmpLink = path.join(appDir(name), `current.${randomBytes(4).toString("hex")}.tmp`);
   await symlink(path.relative(appDir(name), releaseDir), tmpLink);
   await rename(tmpLink, currentDir(name));
-  if (previous) {
-    await drain(previous);
-    await stopEntry(previous);
-  }
+  if (previous) retire(name, previous);
   return { name, url: appUrl(name), kind: manifest.start ? "process" : "static", release: path.basename(releaseDir) };
+}
+
+// Let a replaced process finish and stop, in the background.
+function retire(name: string, entry: Running) {
+  const gone = drain(entry)
+    .then(() => stopEntry(entry))
+    .catch((err) => console.error(`stopping the old release of ${name}:`, err))
+    .finally(() => retiring.delete(name));
+  retiring.set(name, { release: entry.release, gone });
+}
+
+// Before another release starts, the process the last one replaced must be gone. The server
+// shutting down also ends that wait, and then nothing may start any more.
+async function retired(name: string) {
+  await retiring.get(name)?.gone;
+  if (shuttingDown) throw new HttpError(503, "the server is shutting down");
 }
 
 // Wait, up to 30s, for a replaced process to answer the requests it already has.
 async function drain(entry: Running) {
   const deadline = Date.now() + 30_000;
-  while (entry.inflight > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  while (entry.inflight > 0 && Date.now() < deadline && !shuttingDown) await new Promise((r) => setTimeout(r, 50));
 }
 
 // Any response below 500 counts as healthy.
@@ -872,7 +895,11 @@ async function sweepExpired() {
 async function prune(name: string) {
   const live = path.basename(await realpath(currentDir(name)));
   const old = (await releases(name)).filter((r) => r !== live);
-  for (const r of old.slice(KEEP_RELEASES - 1)) await rm(path.join(appDir(name), "releases", r), { recursive: true, force: true });
+  const busy = retiring.get(name);
+  for (const r of old.slice(KEEP_RELEASES - 1)) {
+    if (r !== busy?.release) await rm(path.join(appDir(name), "releases", r), { recursive: true, force: true });
+    else pruneOnce(name, busy.gone); // its process still reads its files (it had been rolled back to)
+  }
   const kept = await releases(name);
   for (const snap of await readdir(snapshotsDir(name)).catch(() => [])) {
     if (!kept.includes(snap)) await rm(path.join(snapshotsDir(name), snap), { recursive: true, force: true });
@@ -880,6 +907,14 @@ async function prune(name: string) {
   for (const file of await readdir(path.join(appDir(name), "meta")).catch(() => [])) {
     if (!kept.includes(path.basename(file, ".json"))) await rm(path.join(appDir(name), "meta", file), { force: true });
   }
+}
+
+function pruneOnce(name: string, gone: Promise<void>) {
+  gone
+    .then(() => withLock(name, async () => {
+      if (!shuttingDown && existsSync(currentDir(name))) await prune(name);
+    }))
+    .catch((err) => console.error(`pruning ${name}:`, err));
 }
 
 const snapshotsDir = (name: string) => path.join(appDir(name), "snapshots");
@@ -1014,6 +1049,7 @@ async function rollback(name: string, to?: string, withData = false) {
   if (withData && !existsSync(path.join(snapshotsDir(name), target))) {
     throw new HttpError(404, `no data snapshot for release ${target}`);
   }
+  await retired(name);
   await snapshotData(name);
   if (!withData) return { ...(await activate(name, path.join(appDir(name), "releases", target))), previous: live };
 
@@ -1382,6 +1418,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, to
     await withLock(name, async () => {
       await claim(caller, name);
       await updateMeta(name, { access: access as Access });
+      await retiring.get(name)?.gone; // it may still be answering someone who has just lost access
     });
     return json(res, 200, { name, access });
   }
@@ -2253,7 +2290,9 @@ export async function startServer() {
   });
 
   const shutdown = async () => {
+    shuttingDown = true; // replaced processes stop now, whatever they are still answering
     await Promise.all([...running.keys()].map(stop));
+    await Promise.all([...retiring.values()].map((r) => r.gone));
     process.exit(0);
   };
   process.on("SIGTERM", shutdown);
