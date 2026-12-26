@@ -611,8 +611,8 @@ async function spawnApp(name: string, manifest: Manifest, cwd: string): Promise<
   };
   processes.add(entry);
   child.on("exit", (code, signal) => {
-    if (!entry.stopped) processes.delete(entry);
-    log.end(`--- exited code=${code} signal=${signal}\n`);
+    log.write(`--- exited code=${code} signal=${signal}\n`);
+    stopEntry(entry); // whatever else its start command left running
     clearTimeout(entry.idleTimer);
     if (running.get(name)?.child === child) {
       running.delete(name);
@@ -620,6 +620,7 @@ async function spawnApp(name: string, manifest: Manifest, cwd: string): Promise<
     }
     rm(pidFile, { force: true }).catch(() => {});
   });
+  child.on("close", () => log.end()); // after "exit": output may still be on its way
   if (child.pid) writeFileSync(pidFile, `${child.pid} ${processStart(child.pid)}\n`);
   return entry;
 }
