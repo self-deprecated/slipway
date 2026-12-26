@@ -19,6 +19,9 @@ const entry = "../src/workspace-do.ts";
 const { WorkspaceDO } = (await import(entry)) as any;
 
 const DAY = 86_400_000;
+const pause = async (turns: number) => {
+  while (turns--) await new Promise((resolve) => setImmediate(resolve));
+};
 const WS = "user:1";
 const caller = { workspaceId: WS, workspaceSlug: "abcd1234", id: "t", name: "cli", owner: true };
 
@@ -39,7 +42,10 @@ function open() {
     return { toArray: () => rows };
   };
   const BLOBS = {
-    put: async (key: string) => void stored.add(key),
+    put: async (key: string) => {
+      await pause(2);
+      stored.add(key);
+    },
     delete: async (given: string | string[]) => {
       const keys = [given].flat();
       if (keys.length > 1000) throw new Error("delete: too many keys");
@@ -53,7 +59,7 @@ function open() {
 
 beforeEach(async () => {
   mock.timers.reset();
-  (mock.timers as any).enable({ apis: ["Date"], now: Date.UTC(2026, 0, 1) });
+  (mock.timers as any).enable({ apis: ["Date", "setTimeout"], now: Date.UTC(2026, 0, 1) });
   db = new DatabaseSync(":memory:");
   stored = new Set();
   onDelete = () => {};
@@ -70,28 +76,42 @@ async function api(path: string, method: string, body?: any, person?: string) {
   return (await res.json()) as any;
 }
 
-/** Deploy the way the CLI does: ask what is missing, upload that (straight into storage, to be quick), commit. */
-async function deploy(app: string, contents: string[], ttl?: number) {
+/** Deploy the way the CLI does: ask what is missing, upload that (a lot goes straight into storage, to be quick), commit. */
+async function deploy(app: string, contents: string[], ttl?: number, step = async () => {}) {
   const files = await Promise.all(contents.map(async (text, i) => ({ path: `/${i}.txt`, sha256: await sha256Hex(text), size: text.length })));
   const { missing } = await api(`apps/${app}/manifest`, "POST", { files });
+  await step();
   const add = db.prepare("INSERT INTO blobs (sha256, size, created_at) VALUES (?, 1, ?)");
   for (const sha of missing) {
+    if (missing.length <= 100) {
+      await api(`blobs/${sha}`, "PUT", contents[files.findIndex((f) => f.sha256 === sha)]);
+      continue;
+    }
     add.run(sha, Date.now());
     stored.add(`ws/${WS}/blobs/${sha}`);
   }
+  await step();
   await api(`apps/${app}/releases`, "POST", { files, ttl });
-  await Promise.all(background.splice(0));
 }
+
+const settled = () => Promise.all(background.splice(0));
 
 const names = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => `${prefix}${i}`);
 const has = async (text: string) => stored.has(`ws/${WS}/blobs/${await sha256Hex(text)}`);
 const count = (table: string) => db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get().c;
 
-/** Every stored file has its row and the other way round, and no release lacks a file. */
+/** Every stored file has its row and the other way round, no release lacks a file, and no delete is left unfinished. */
 function assertConsistent() {
   const rows = db.prepare("SELECT sha256 FROM blobs").all().map((r: any) => `ws/${WS}/blobs/${r.sha256}`);
   assert.deepEqual([...stored].filter((key) => key.includes("/blobs/")).sort(), rows.sort());
-  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM release_files WHERE sha256 NOT IN (SELECT sha256 FROM blobs)").get().c, 0);
+  assertReleasesWork();
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM meta WHERE k = 'deleting'").get().c, 0);
+}
+
+/** R2 has every file of every release. */
+function assertReleasesWork() {
+  const lost = db.prepare("SELECT app, path, sha256 FROM release_files").all().filter((f: any) => !stored.has(`ws/${WS}/blobs/${f.sha256}`));
+  assert.deepEqual(lost, []);
 }
 
 test("a sweep frees more files than one R2 call may delete, and keeps shared and fresh ones", async () => {
@@ -198,11 +218,101 @@ test("a sweep that fails or is cut off at any R2 call is finished by the retry",
     };
     await assert.rejects(ws.alarm(), /R2 is down/);
     assert.equal(count("apps"), 2); // the expired apps are already gone, their files are not
-    assert.ok(count("blobs") > 2);
+    assert.ok(stored.size > 2);
+    assertReleasesWork();
     onDelete = () => {};
     open();
     await ws.alarm();
     assert.equal(count("blobs"), 2); // welcome and shared
     assertConsistent();
   }
+});
+
+test("a deploy that reuses files while they are being deleted never loses one", async () => {
+  const old = names("old", 12);
+  let duringDelete = 0;
+  for (let moment = 0; moment < 40; moment++) {
+    await deploy("old", old, 60);
+    await deploy("older", old.slice(0, 8), 60);
+    mock.timers.tick(DAY);
+    let deleting = false;
+    onDelete = async () => {
+      deleting = true;
+      await pause(12); // the files go at the end of the call
+      deleting = false;
+    };
+    const sweep = ws.alarm();
+    await pause(moment % 20);
+    if (deleting) duringDelete++;
+    // Slow and quick deploys, so that the sweep also starts between the manifest check, the uploads and the commit.
+    await deploy("new", [...old, `new${moment}`], undefined, () => pause(moment < 20 ? 0 : 5));
+    assertReleasesWork();
+    await sweep;
+    await settled();
+    assertConsistent();
+    onDelete = () => {};
+    await api("apps/new", "DELETE");
+    mock.timers.tick(DAY);
+    await ws.alarm();
+    assert.equal(count("blobs"), 1); // welcome
+    assertConsistent();
+  }
+  assert.ok(duringDelete > 0);
+});
+
+test("files a deploy was told are stored stay until it commits", async () => {
+  await deploy("old", ["a", "b"], 60);
+  mock.timers.tick(DAY);
+  await deploy("new", ["a", "b"], undefined, () => ws.alarm());
+  assert.equal(count("apps"), 2); // welcome and new
+  assertConsistent();
+});
+
+for (const landed of [true, false]) {
+  test(`a crash ${landed ? "after" : "before"} R2 deletes the files loses and leaves nothing`, async () => {
+    await deploy("old", ["a", "b"], 60);
+    mock.timers.tick(DAY);
+    const crash = async () => {
+      onDelete = (keys) => {
+        if (landed) for (const key of keys) stored.delete(key);
+        return new Promise(() => {});
+      };
+      ws.alarm().catch(() => {}); // never heard of again
+      await pause(2);
+      onDelete = () => {};
+      open();
+    };
+    await crash();
+    mock.timers.tick(60_000); // by now the lost call cannot remove a new upload any more
+    await deploy("new", ["a"]);
+    assertReleasesWork();
+    await settled(); // every deploy starts a cleanup, which finishes the lost one
+    assert.ok((await has("a")) && !(await has("b")));
+    assertConsistent();
+  });
+}
+
+test("a stuck R2 delete holds up only uploads of its files, for a minute", async () => {
+  await deploy("old", ["a", "b"], 60);
+  mock.timers.tick(DAY);
+  onDelete = () => new Promise(() => {});
+  const sweep = assert.rejects(ws.alarm(), /too long/);
+  await pause(2);
+  await deploy("other", ["unrelated"]);
+
+  let deployed = false;
+  const reuse = deploy("new", ["a"]).then(() => (deployed = true));
+  await pause(20);
+  mock.timers.tick(59_000);
+  await pause(20);
+  assert.equal(deployed, false);
+  onDelete = () => {};
+  mock.timers.tick(1_000);
+  await sweep;
+  await ws.alarm(); // the retry must leave the file being uploaded alone
+  await reuse;
+  assertReleasesWork();
+  assert.ok((await has("a")) && !(await has("b")));
+  await ws.alarm();
+  assertConsistent();
 });

@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { base64Decode, randomBase64Url, randomHex, sealPush, sha256Hex } from "./crypto";
 import {
   BATCH_RE,
+  BLOB_GRACE_MS,
   CARD_RE,
   type Card,
   type CardOption,
@@ -29,6 +30,7 @@ import {
   type Note,
   NOTE_ID_RE,
   previewHost,
+  R2_DELETE_MS,
   type ReleaseMeta,
   SHA256_RE,
   STAGES,
@@ -116,6 +118,9 @@ type Waiter = { resolve: () => void; timer: ReturnType<typeof setTimeout> };
 
 export class WorkspaceDO extends DurableObject<Env> {
   private sql: SqlStorage;
+  private uploads = new Set<{ sha256: string }>();
+  private cleanup: Promise<unknown> = Promise.resolve(); // the last gcBlobs
+  private r2Delete?: Promise<unknown>; // the one gcBlobs is waiting for
   private noteWaiters = new Map<string, Set<Waiter>>();
   private batchWaiters = new Map<string, Set<Waiter>>();
 
@@ -446,22 +451,87 @@ export class WorkspaceDO extends DurableObject<Env> {
     for (let i = 0; i < keys.length; i += MAX_R2_DELETE) await this.env.BLOBS.delete(keys.slice(i, i + MAX_R2_DELETE));
   }
 
-  /** Delete stored files that no release uses. Call it after removing releases or apps. */
-  private async gcBlobs(wsId: string) {
-    let unused: { sha256: string }[];
-    do {
-      // Look again before each group: a deploy may have started using some of these files meanwhile.
-      unused = this.sql
-        .exec<{ sha256: string }>(
-          "SELECT b.sha256 FROM blobs b LEFT JOIN release_files rf ON rf.sha256 = b.sha256 WHERE rf.sha256 IS NULL AND b.created_at < ? LIMIT ?",
-          Date.now() - 10 * 60_000, // keep fresh in-flight uploads for 10 min
-          MAX_R2_DELETE,
-        )
-        .toArray();
-      if (!unused.length) return;
-      await this.env.BLOBS.delete(unused.map((u) => this.blobKey(wsId, u.sha256)));
-      for (const u of unused) this.sql.exec("DELETE FROM blobs WHERE sha256 = ?", u.sha256);
-    } while (unused.length === MAX_R2_DELETE);
+  /** Delete stored files that no release uses. Call it after removing releases or apps. One runs at a time. */
+  private gcBlobs(wsId: string): Promise<void> {
+    const run = this.cleanup.then(() => this.removeUnusedBlobs(wsId));
+    this.cleanup = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * A row in `blobs` promises that R2 has the file and that nothing is deleting it: deploys rely on that. So the rows go
+   * first, in one step with saving the list of files being deleted. The next cleanup finishes a list left by a failure.
+   */
+  private async removeUnusedBlobs(wsId: string) {
+    for (;;) {
+      const list = this.deletingBlobs();
+      for (const sha of Object.keys(list)) if (this.hasBlob(sha)) delete list[sha]; // uploaded again since
+      const uploading = new Set([...this.uploads].map((u) => u.sha256));
+      let group = Object.keys(list).filter((sha) => !uploading.has(sha)).slice(0, MAX_R2_DELETE);
+      let more = group.length > 0;
+      if (!more) {
+        const unused = this.sql
+          .exec<{ sha256: string }>(
+            "SELECT b.sha256 FROM blobs b LEFT JOIN release_files rf ON rf.sha256 = b.sha256 WHERE rf.sha256 IS NULL AND b.created_at < ? LIMIT ?",
+            Date.now() - BLOB_GRACE_MS, // keep fresh in-flight uploads
+            MAX_R2_DELETE,
+          )
+          .toArray();
+        more = unused.length === MAX_R2_DELETE;
+        group = unused.map((u) => u.sha256).filter((sha) => !uploading.has(sha));
+        for (const sha of group) this.sql.exec("DELETE FROM blobs WHERE sha256 = ?", sha);
+      }
+      for (const sha of group) list[sha] = Date.now();
+      this.saveDeleting(list); // on disk before R2 is called: Durable Objects hold calls back until then
+      if (!group.length) return;
+      this.r2Delete = settleWithin(R2_DELETE_MS, this.env.BLOBS.delete(group.map((sha) => this.blobKey(wsId, sha))));
+      try {
+        await this.r2Delete;
+      } finally {
+        this.r2Delete = undefined;
+      }
+      for (const sha of group) delete list[sha];
+      this.saveDeleting(list);
+      if (!more) return;
+    }
+  }
+
+  /** Files whose R2 delete has not been confirmed, and when it was sent. */
+  private deletingBlobs(): Record<string, number> {
+    return JSON.parse(this.getMeta("deleting") ?? "{}");
+  }
+
+  private saveDeleting(list: Record<string, number>) {
+    if (Object.keys(list).length) this.setMeta("deleting", JSON.stringify(list));
+    else if (this.getMeta("deleting")) this.sql.exec("DELETE FROM meta WHERE k = 'deleting'");
+  }
+
+  private hasBlob(sha: string) {
+    return this.sql.exec("SELECT 1 FROM blobs WHERE sha256 = ?", sha).toArray().length > 0;
+  }
+
+  /** Whether a file is stored. One that no lasting app uses is then kept as if just uploaded: a deploy is about to use it. */
+  private holdBlob(sha: string) {
+    if (!this.hasBlob(sha)) return false;
+    const now = Date.now();
+    this.sql.exec(
+      `UPDATE blobs SET created_at = ? WHERE sha256 = ? AND NOT EXISTS (
+         SELECT 1 FROM release_files f JOIN apps a ON a.name = f.app
+         WHERE f.sha256 = blobs.sha256 AND (a.expires_at IS NULL OR a.expires_at > ?))`,
+      now,
+      sha,
+      now + BLOB_GRACE_MS,
+    );
+    return true;
+  }
+
+  /** Wait until no R2 delete that was already sent can remove this file. */
+  private async blobDeleted(sha: string) {
+    for (;;) {
+      const left = (this.deletingBlobs()[sha] ?? 0) + R2_DELETE_MS - Date.now();
+      if (left <= 0) return;
+      await settleWithin(left, this.r2Delete ?? new Promise(() => {})).catch(() => {});
+    }
   }
 
   /** Leaves the app's stored files behind: call gcBlobs afterwards. */
@@ -641,6 +711,7 @@ export class WorkspaceDO extends DurableObject<Env> {
 
     if (url.pathname === "/internal/purge" && req.method === "DELETE") {
       const { workspaceId } = (await req.json()) as { workspaceId: string };
+      await this.cleanup; // a delete still running could remove files uploaded after a new sign-up
       // Delete all R2 blobs under ws/<workspaceId>/
       let cursor: string | undefined;
       do {
@@ -687,20 +758,13 @@ export class WorkspaceDO extends DurableObject<Env> {
     if (resource === "blobs" && seg1 && method === "PUT") {
       if (caller.person) throw new HttpError(403, "only deploy tokens upload blobs");
       if (!SHA256_RE.test(seg1)) throw new HttpError(400, "invalid sha256");
-      const bytes = new Uint8Array(await req.arrayBuffer());
-      if (bytes.length > MAX_DEPLOY_BYTES) throw new HttpError(413, "blob too large");
-      const actual = await sha256Hex(bytes);
-      if (actual !== seg1) throw new HttpError(400, "sha256 mismatch");
-      const used = this.sql.exec<{ total: number }>("SELECT COALESCE(SUM(size), 0) AS total FROM blobs").toArray()[0]?.total ?? 0;
-      const exists = this.sql.exec("SELECT 1 FROM blobs WHERE sha256 = ?", seg1).toArray().length > 0;
-      if (!exists && used + bytes.length > MAX_WORKSPACE_BYTES) {
-        throw new HttpError(413, "workspace storage quota exceeded (500 MB); delete unused apps to free space");
+      const upload = { sha256: seg1 };
+      this.uploads.add(upload); // from here on no cleanup starts deleting this file
+      try {
+        return await this.putBlob(req, caller, seg1);
+      } finally {
+        this.uploads.delete(upload);
       }
-      if (!exists) {
-        await this.env.BLOBS.put(this.blobKey(caller.workspaceId, seg1), bytes);
-        this.sql.exec("INSERT INTO blobs (sha256, size, created_at) VALUES (?, ?, ?)", seg1, bytes.length, Date.now());
-      }
-      return jsonResponse({ sha256: seg1, size: bytes.length }, 201);
     }
 
     if (resource === "devices") {
@@ -756,8 +820,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       const files = validateManifest(body.files);
       const missing: string[] = [];
       for (const f of files) {
-        const hit = this.sql.exec("SELECT 1 FROM blobs WHERE sha256 = ?", f.sha256).toArray();
-        if (!hit.length) missing.push(f.sha256);
+        if (!this.holdBlob(f.sha256)) missing.push(f.sha256);
       }
       return jsonResponse({ missing: [...new Set(missing)] });
     }
@@ -826,6 +889,24 @@ export class WorkspaceDO extends DurableObject<Env> {
     }
 
     return jsonResponse({ error: "not found" }, 404);
+  }
+
+  private async putBlob(req: Request, caller: CallerCtx, sha: string): Promise<Response> {
+    await this.blobDeleted(sha);
+    const bytes = new Uint8Array(await req.arrayBuffer());
+    if (bytes.length > MAX_DEPLOY_BYTES) throw new HttpError(413, "blob too large");
+    const actual = await sha256Hex(bytes);
+    if (actual !== sha) throw new HttpError(400, "sha256 mismatch");
+    const used = this.sql.exec<{ total: number }>("SELECT COALESCE(SUM(size), 0) AS total FROM blobs").toArray()[0]?.total ?? 0;
+    const exists = this.holdBlob(sha);
+    if (!exists && used + bytes.length > MAX_WORKSPACE_BYTES) {
+      throw new HttpError(413, "workspace storage quota exceeded (500 MB); delete unused apps to free space");
+    }
+    if (!exists) {
+      await this.env.BLOBS.put(this.blobKey(caller.workspaceId, sha), bytes);
+      this.sql.exec("INSERT OR REPLACE INTO blobs (sha256, size, created_at) VALUES (?, ?, ?)", sha, bytes.length, Date.now());
+    }
+    return jsonResponse({ sha256: sha, size: bytes.length }, 201);
   }
 
   private async handleTokens(req: Request, caller: CallerCtx, tokenName?: string): Promise<Response> {
@@ -926,8 +1007,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     const body = (await req.json()) as { files?: unknown; meta?: Record<string, unknown>; ttl?: unknown };
     const files = validateManifest(body.files);
     for (const f of files) {
-      const hit = this.sql.exec("SELECT 1 FROM blobs WHERE sha256 = ?", f.sha256).toArray();
-      if (!hit.length) throw new HttpError(400, `missing blob ${f.sha256}; upload via PUT /api/blobs/${f.sha256}`);
+      if (!this.hasBlob(f.sha256)) throw new HttpError(400, `missing blob ${f.sha256}; upload via PUT /api/blobs/${f.sha256}`);
     }
     const ttl =
       typeof body.ttl === "number" && Number.isInteger(body.ttl) && body.ttl > 0 && body.ttl <= 366 * 86_400
@@ -1590,6 +1670,15 @@ export class WorkspaceDO extends DurableObject<Env> {
 
     return jsonResponse({ error: "not found" }, 404);
   }
+}
+
+/** The promise, or a failure once it takes longer than `ms`. */
+function settleWithin<T>(ms: number, promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("storage took too long")), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
 // --- Validation & formatting helpers ---------------------------------------

@@ -37,6 +37,8 @@ export const MAX_VIDEO_SECONDS = 60;
 export const MAX_NOTE_IMAGE_BYTES = 4 * 1024 * 1024;
 export const MAX_OPEN_NOTES = 1000;
 export const MAX_R2_DELETE = 1000; // R2 rejects a delete call with more keys
+export const R2_DELETE_MS = 60_000; // an R2 delete that has not finished by then counts as failed
+export const BLOB_GRACE_MS = 10 * 60_000; // how long an uploaded file waits for its release
 export const KEEP_DONE_NOTES = 200;
 
 export const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
