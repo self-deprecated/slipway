@@ -355,6 +355,28 @@ function render() {
   main.replaceChildren(node, el("div", { class: "answer" }, buttons, reasonsRow() ?? ""), footer, legend);
   swipe(node, card);
   (document.querySelector(".replybox textarea") ?? noteField())?.focus();
+  preloadNext();
+}
+
+// The next card's images, fetched while you look at this one, so it opens with them. Only one card ahead, no videos.
+// Kept in `ahead` (not decoded) until the card after it takes their place.
+let ahead = [];
+function preloadNext() {
+  if (document.hidden || showingHistory() || navigator.connection?.saveData) return;
+  // This card's own come first. Each calls back here once it's in, or failed.
+  const own = [...document.querySelectorAll("#main .card img, #main .card video")];
+  const loading = own.filter((m) => !(m.complete || m.readyState || m.error));
+  for (const m of loading) {
+    // Still coming from before this card was up: if that download fails, ask once more, as if it had started now.
+    const src = m.getAttribute("src");
+    if (ahead.some((img) => !img.complete && img.getAttribute("src") === src)) m.addEventListener("error", () => m.setAttribute("src", src), { once: true });
+    for (const type of ["load", "loadedmetadata", "error"]) m.addEventListener(type, preloadNext);
+  }
+  if (loading.length) return;
+  const next = cards[1];
+  const files = [...(next?.media ?? []), ...(next?.options ?? []).map((o) => o.media?.[0])]; // as render() shows them
+  const urls = files.filter((f) => f && !/\.(mp4|mov)$/.test(f)).map((f) => media(next, f));
+  if (urls.join() !== ahead.map((img) => img.getAttribute("src")).join()) ahead = urls.map((src) => el("img", { src }));
 }
 
 function openReply() {
@@ -831,6 +853,7 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   if (!cards.length) load();
+  preloadNext();
   refreshDeliveries();
 });
 load();
