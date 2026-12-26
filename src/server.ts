@@ -15,8 +15,10 @@ import { config } from "./config.ts";
 import { HttpError } from "./errors.ts";
 import {
   addNote,
+  countNotes,
   deleteNote,
   editNote,
+  forgetCounts,
   imageFile,
   inState,
   dropDrafts,
@@ -821,6 +823,7 @@ async function removeApp(name: string) {
   await stop(name);
   // Notes are written under their own lock; none may land in a directory being removed.
   await feedbackLock(name, () => rm(appDir(name), { recursive: true, force: true }));
+  forgetCounts(feedbackDir(name));
   // A request may have lazily started the app while it was being removed.
   await starting.get(name)?.catch(() => {});
   await stop(name);
@@ -1087,23 +1090,26 @@ async function listApps() {
   const dir = path.join(config.home, "apps");
   const names = existsSync(dir) ? (await readdir(dir)).filter((n) => NAME_RE.test(n)).sort() : [];
   const apps = [];
-  for (const name of names) {
-    if (!existsSync(currentDir(name))) continue;
-    const manifest = await readManifest(currentDir(name));
-    const release = path.basename(await realpath(currentDir(name)));
-    const updated = releaseTime(release);
-    apps.push({
-      name,
-      url: appUrl(name),
-      kind: manifest.start ? "process" : "static",
-      status: manifest.start ? appStatus(name) : undefined,
-      access: (await readMeta(name)).access ?? "tailnet",
-      expiresAt: (await readMeta(name)).expiresAt,
-      release: { id: release, ...(await readReleaseMeta(name, release)) },
-      updated,
-    });
-  }
-  return apps;
+  // A few at a time: file reads share four threads with every other request.
+  for (let i = 0; i < names.length; i += 8) apps.push(...(await Promise.all(names.slice(i, i + 8).map(listApp))));
+  return apps.filter((a) => a !== null);
+}
+
+async function listApp(name: string) {
+  const dir = await realpath(currentDir(name)).catch(() => null);
+  if (!dir) return null;
+  const release = path.basename(dir);
+  const [manifest, meta, releaseMeta] = await Promise.all([readManifest(dir), readMeta(name), readReleaseMeta(name, release)]);
+  return {
+    name,
+    url: appUrl(name),
+    kind: manifest.start ? "process" : "static",
+    status: manifest.start ? appStatus(name) : undefined,
+    access: meta.access ?? "tailnet",
+    expiresAt: meta.expiresAt,
+    release: { id: release, ...releaseMeta },
+    updated: releaseTime(release),
+  };
 }
 
 // --- request handling ----------------------------------------------------
@@ -1433,12 +1439,12 @@ async function inbox(caller: Caller) {
   const apps = all.filter((_, i) => usable[i]);
   const rows = await Promise.all(
     apps.map(async (app) => {
-      const notes = visibleTo(await readNotes(feedbackDir(app.name)), caller.person);
+      const notes = await countNotes(feedbackDir(app.name), caller.person);
       const seen = caller.person ? (await readSeen(feedbackDir(app.name)))[caller.person] : undefined;
       return {
         ...app,
         unseen: !!caller.person && seen !== app.release.id,
-        notes: { draft: inState(notes, "draft").length, sent: inState(notes, "sent").length },
+        notes,
       };
     }),
   );

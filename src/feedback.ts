@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { HttpError } from "./errors.ts";
 
@@ -51,6 +51,7 @@ async function writeNotes(dir: string, notes: Note[]) {
   const tmp = `${notesFile(dir)}.${randomBytes(4).toString("hex")}.tmp`;
   await writeFile(tmp, JSON.stringify(notes, null, 2) + "\n");
   await rename(tmp, notesFile(dir));
+  counted.delete(dir);
 }
 
 const stateOf = (n: Note) => (n.done ? "done" : n.sent ? "sent" : "draft");
@@ -63,6 +64,36 @@ export function inState(notes: Note[], state: NoteState) {
   if (state === "open") return notes.filter((n) => !n.done);
   return notes.filter((n) => stateOf(n) === state);
 }
+
+// The inbox needs only the number of notes, of every app at once, so the counts are kept until
+// the file changes. Every write here forgets them, and a count that was being read meanwhile;
+// comparing the file catches changes made by hand.
+type Counts = { sent: number; drafts: Map<string, number> }; // drafts by author
+const counted = new Map<string, { version: string; counts: Promise<Counts | null> }>();
+
+/** How many notes wait for an agent, and how many drafts this person has: never anyone else's. */
+export async function countNotes(dir: string, person?: string) {
+  const file = await stat(notesFile(dir), { bigint: true }).catch(() => null);
+  const version = file ? [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join() : "";
+  let known = counted.get(dir);
+  if (known?.version !== version) {
+    const read = readFile(notesFile(dir), "utf8");
+    known = { version, counts: read.then((text) => countAll(JSON.parse(text)), () => null) };
+    counted.set(dir, known);
+  }
+  const counts = await known.counts;
+  if (!counts) counted.delete(dir); // no notes, or unreadable just now
+  return { draft: (person && counts?.drafts.get(person)) || 0, sent: counts?.sent ?? 0 };
+}
+
+function countAll(notes: Note[]): Counts {
+  const drafts = new Map<string, number>();
+  for (const n of inState(notes, "draft")) drafts.set(n.author, (drafts.get(n.author) ?? 0) + 1);
+  return { sent: inState(notes, "sent").length, drafts };
+}
+
+/** For a removed app. */
+export const forgetCounts = (dir: string) => counted.delete(dir);
 
 const text = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 10) / 10 : 0);
