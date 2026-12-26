@@ -16,6 +16,10 @@ const domain = (env.SLIPWAY_DOMAIN ?? "localhost").toLowerCase();
 // (browsers resolve *.localhost to loopback). With a real domain, a TLS proxy (Traefik on Lattice) terminates on 443.
 const local = domain === "localhost";
 
+const cloudUrl = env.SLIPWAY_CLOUD_URL ?? "https://slipway.selfdep.com";
+const localUrl = `http://127.0.0.1:${port}`;
+const apiUrl = env.SLIPWAY_URL ?? saved.url ?? (env.SLIPWAY_PORT ? localUrl : cloudUrl);
+
 export const config = {
   home: env.SLIPWAY_HOME ?? path.join(env.XDG_DATA_HOME ?? path.join(os.homedir(), ".local/share"), "slipway"),
   host: env.SLIPWAY_HOST ?? "127.0.0.1",
@@ -81,11 +85,9 @@ export const config = {
   yaynayIdleSeconds: Number(env.SLIPWAY_YAYNAY_IDLE_S ?? 20),
   // How often expired apps (previews, --ttl) are looked for.
   sweepSeconds: Number(env.SLIPWAY_SWEEP_SECONDS ?? 3600),
-  // Where the CLI sends API requests. From another machine, set this to https://<domain>.
-  apiUrl: env.SLIPWAY_URL ?? saved.url ?? `http://127.0.0.1:${port}`,
-  // Default hosted Slipway Cloud URL for `slipway login` without a URL.
-  cloudUrl: env.SLIPWAY_CLOUD_URL ?? "https://slipway.selfdep.com",
-  // Only ever sent to the server it was saved for.
-  savedToken: !env.SLIPWAY_URL || env.SLIPWAY_URL === saved.url ? saved.token : undefined,
-  deployMode: !env.SLIPWAY_URL || env.SLIPWAY_URL === saved.url ? saved.deploy : undefined,
+  apiUrl,
+  cloudUrl,
+  localUrl,
+  savedToken: apiUrl === saved.url ? saved.token : undefined,
+  cloud: new URL(apiUrl).origin === new URL(cloudUrl).origin || (apiUrl === saved.url && saved.deploy === "manifest"),
 };

@@ -5,13 +5,17 @@ import path from "node:path";
 import { config } from "./config.ts";
 import { HttpError } from "./errors.ts";
 
-const agents = ["claude", "codex", "copilot", "gemini", "cursor", "opencode", "pi", "t3"];
+const agents = ["claude", "codex", "copilot", "gemini", "cursor", "opencode", "pi", "t3", "antigravity", "vscode"];
 
 // Plain IDs and mcp:launch:… are existing T3 destinations. Never try a failed native send in T3.
 export function nativeAgent(id: string): string | undefined {
   if (!id.includes(":") || id.startsWith("mcp:launch:")) return;
   const name = id.split(":", 1)[0];
-  if (!agents.includes(name) || !/^[a-z][a-z0-9]*:[A-Za-z0-9][A-Za-z0-9:._-]{0,149}$/.test(id)) {
+  // T3 launch ids can contain a percent-encoded path. Keep the opaque id intact.
+  const valid = name === "t3" ? id.length <= 2048 && /^t3:[A-Za-z0-9](?:[A-Za-z0-9:._~-]|%[0-9a-fA-F]{2})*$/.test(id)
+    : name === "vscode" ? /^vscode:[A-Za-z0-9._~-]{1,200}$/.test(id)
+    : /^[a-z][a-z0-9]*:[A-Za-z0-9][A-Za-z0-9:._-]{0,149}$/.test(id);
+  if (!agents.includes(name) || !valid) {
     throw new HttpError(400, `expected a T3 thread or agent:session from slipway sessions <agent> (${agents.join(", ")})`);
   }
   return name;
@@ -19,11 +23,12 @@ export function nativeAgent(id: string): string | undefined {
 
 export function checkThread(thread: unknown): string | undefined {
   if (thread === undefined || thread === null || thread === "") return undefined;
-  if (typeof thread !== "string" || !/^[A-Za-z0-9][A-Za-z0-9:._-]{3,159}$/.test(thread)) {
+  const agent = typeof thread === "string" && nativeAgent(thread);
+  if (typeof thread !== "string" || (!agent && !/^[A-Za-z0-9][A-Za-z0-9:._-]{3,159}$/.test(thread))) {
     throw new HttpError(400, `thread "${String(thread).slice(0, 40)}" is not a T3 thread id or agent:session`);
   }
-  if (nativeAgent(thread) && !existsSync(config.agentPolicy)) {
-    throw new HttpError(400, "Standalone agents are not configured on this server. Configure SLIPWAY_AGENT_POLICY or omit --thread and use wait.");
+  if (agent && !existsSync(config.agentPolicy)) {
+    throw new HttpError(400, "Standalone agents are not configured on this machine. Configure SLIPWAY_AGENT_POLICY or omit --thread and use wait.");
   }
   return thread;
 }

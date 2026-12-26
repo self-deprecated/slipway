@@ -49,7 +49,7 @@ Look at each screenshot (the element is outlined), make the changes, deploy agai
 
 When you need the user to steer (pick a direction, say whether a pitch or a clip is worth more work), not to review everything, put **Yay/Nay cards** on their phone. They swipe each one yay, nay or maybe (or tap an option), and the answers come back to you.
 
-For both Yay/Nay and Copy, pass your own session to `--thread` when you know it. Use a T3 thread id directly. For a standalone agent on a configured self-hosted server, use its exact prefixed id, such as `codex:<id>` or `claude:<id>`. On the server machine, `slipway sessions <agent> --json` lists visible sessions for `claude`, `codex`, `copilot`, `gemini`, `cursor`, `opencode`, `pi` or `t3`. Never guess by title or recency. When you cannot identify your own session, omit `--thread` and use the matching `wait` command below.
+For both Yay/Nay and Copy, pass your own session to `--thread` when you know it. Use a T3 thread id directly. On Cloud, automatic delivery requires `slipway connect` running on the submitting computer with the same login. Self-hosted servers handle delivery themselves. For a standalone agent, use its exact prefixed id, such as `codex:<id>` or `claude:<id>`. On the agent machine, `slipway sessions <agent> --json` lists visible sessions for `claude`, `codex`, `copilot`, `gemini`, `cursor`, `opencode`, `pi`, `antigravity`, `vscode` or `t3`. Never guess by title or recency. When delivery is unconfigured or you cannot identify your own session, omit `--thread` and use the matching `wait` command below.
 
 Write `cards.json`, an array of cards, then push it for review.
 

@@ -95,6 +95,7 @@ export type Verdict = {
   at: string;
   by: string;
   flushed?: string;
+  reviewId?: string;
 };
 
 export type Card = {
@@ -181,13 +182,7 @@ export function contentTypeFor(filePath: string): string {
   return MIME[filePath.slice(dot).toLowerCase()] ?? "application/octet-stream";
 }
 
-export class HttpError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
+export { HttpError } from "../../src/errors.ts";
 
 export function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body, null, 2) + "\n", {

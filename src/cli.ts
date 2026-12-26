@@ -6,9 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { config, configFile } from "./config.ts";
+import { connect, destinations } from "./connect.ts";
 import { detect, type Plan, readManifest } from "./detect.ts";
 
-const USAGE = `slipway — push apps to a private server and get a URL back
+const USAGE = `slipway — publish previews and reviews to Slipway Cloud or a self-hosted server
 
 Usage:
   slipway deploy [dir] [--name <name>] [--start "<cmd>"] [-m "<message>"] [--agent <name>]
@@ -37,9 +38,10 @@ Usage:
                                  they send some (exit 1 if --timeout passes first)
   slipway feedback <name> done <id>...
                                  Mark the notes you handled (feedback lists their ids)
+  slipway connect [--once]       Deliver Cloud replies to this machine through Switchyard
   slipway sessions <agent> [--json]
                                  List local review destinations for claude, codex, copilot, gemini,
-                                 cursor, opencode, pi or t3. Use --thread agent:session or a T3 thread id.
+                                 cursor, opencode, pi, antigravity, vscode or t3. Use --thread agent:session or a T3 thread id.
   slipway yaynay push --file cards.json [--thread <id>] [--json]
                                  Put steering questions in front of the owner: cards.json is an array of
                                  {batch, channel, stage, question (<=140 chars), kind, title, hook, details,
@@ -111,8 +113,8 @@ Usage:
                                  (for the app's publisher: it needs the APNs key)
 
 Environment:
-  SLIPWAY_URL    API base (default http://127.0.0.1:${config.port})
-  SLIPWAY_TOKEN  Deploy token (default: read from ${path.join(config.home, "token")})
+  SLIPWAY_URL    API base (default ${config.cloudUrl})
+  SLIPWAY_TOKEN  Deploy token (default: saved login)
   SLIPWAY_DOMAIN Server only: base domain for app hostnames (default localhost)
 `;
 
@@ -126,8 +128,8 @@ function token(): string {
   if (process.env.SLIPWAY_TOKEN) return process.env.SLIPWAY_TOKEN;
   if (config.savedToken) return config.savedToken;
   const file = path.join(config.home, "token");
-  if (existsSync(file)) return readFileSync(file, "utf8").trim();
-  fail(`no token: run \`slipway login <url>\`, set SLIPWAY_TOKEN, or run \`slipway serve\` on this machine to create ${file}`);
+  if (!config.cloud && config.apiUrl === config.localUrl && existsSync(file)) return readFileSync(file, "utf8").trim();
+  fail(`no token for ${config.apiUrl}. Run slipway login for Cloud or set SLIPWAY_URL and SLIPWAY_TOKEN.`);
 }
 
 function fail(msg: string): never {
@@ -148,7 +150,7 @@ async function call(method: string, route: string, init: { body?: Buffer; header
       headers: { authorization: `Bearer ${token()}`, ...init.headers },
     });
   } catch (err) {
-    fail(`cannot reach ${config.apiUrl} (${(err as Error).cause ?? err}). Is \`slipway serve\` running?`);
+    fail(`cannot reach ${config.apiUrl} (${(err as Error).cause ?? err}). Check your connection.`);
   }
   if (!res.ok) {
     let msg = await res.text();
@@ -410,6 +412,8 @@ async function yaynayCommand(positionals: string[], values: Record<string, any>)
       ];
       base = process.cwd();
     }
+    const local = config.cloud ? destinations(cards.map(card => card?.thread ?? values.thread), token()) : undefined;
+    if (local) cards.forEach((card, i) => { card.thread = local.labels[i]; });
     // Media go up first (card-level and per-option), each once per batch; the cards then name what the server stored.
     const uploaded = new Map<string, string>();
     const uploadMediaList = async (batchName: string, list: unknown, label: string) => {
@@ -440,11 +444,12 @@ async function yaynayCommand(positionals: string[], values: Record<string, any>)
         }
       }
     }
-    const body = Buffer.from(JSON.stringify({ thread: values.thread, cards }));
+    const body = Buffer.from(JSON.stringify({ thread: local ? undefined : values.thread, cards }));
     const result = JSON.parse(await api("POST", "/api/yaynay/cards", { body, headers: jsonHeaders }));
+    local?.save(result.cards);
     if (values.json) return console.log(JSON.stringify(result, null, 2));
     const batches = [...new Set(result.cards.map((c: { batch: string }) => c.batch))];
-    console.log(`pushed ${result.cards.length} card${result.cards.length === 1 ? "" : "s"} to ${batches.join(", ")} → ${result.deck}`);
+    console.log(`pushed ${result.cards.length} card${result.cards.length === 1 ? "" : "s"} to ${batches.join(", ")} → ${config.cloud ? "Yay/Nay in the Slipway app" : result.deck}`);
     console.log(values.thread || cards.some((c) => c.thread) ? "answers go to the thread as they come" : `no --thread: collect the answers with \`slipway yaynay wait ${batches[0]}\``);
     return;
   }
@@ -452,7 +457,7 @@ async function yaynayCommand(positionals: string[], values: Record<string, any>)
     if (!arg) fail("usage: slipway yaynay wait <batch> [--timeout 30m] [--json]");
     // In rounds of 4 minutes, within fetch's 5-minute limit for response headers.
     const deadline = Date.now() + (values.timeout ? parseDuration(values.timeout, "--timeout") : Infinity) * 1000;
-    let b = JSON.parse(await api("GET", batchRoute(arg)));
+    let b = JSON.parse(await api("GET", batchRoute(arg) + "?wait=0"));
     while (!b.ready && Date.now() < deadline) {
       const wait = Math.max(1, Math.min(240, Math.ceil((deadline - Date.now()) / 1000)));
       b = JSON.parse(await api("GET", `${batchRoute(arg)}?wait=${wait}`));
@@ -528,6 +533,7 @@ async function copyCommand(positionals: string[], values: Record<string, any>) {
   };
   if (sub === "new") {
     if (!id || !values.file) fail('usage: slipway copy new <id> --file post.md [--title "..."] [--platform linkedin|x|plain] (see slipway help)');
+    const local = config.cloud ? destinations([values.thread], token()) : undefined;
     const text = read(values.file, "the text in");
     const files = [...(values.image ?? []), ...(values.video ? [values.video] : [])];
     const media = [];
@@ -536,10 +542,11 @@ async function copyCommand(positionals: string[], values: Record<string, any>) {
       if (!existsSync(file) || !statSync(file).isFile()) fail(`no file ${file}`);
       media.push(JSON.parse(await api("POST", `${route(id)}/media`, { body: readFileSync(file), headers: { "content-type": "application/octet-stream" } })).file);
     }
-    const body = { id, text, title: values.title, platform: values.platform, author: values.author, summary: values.summary, thread: values.thread, media };
+    const body = { id, text, title: values.title, platform: values.platform, author: values.author, summary: values.summary, thread: local ? local.labels[0] : values.thread, media };
     const item = JSON.parse(await api("POST", "/api/copy/items", { body: Buffer.from(JSON.stringify(body)), headers: jsonHeaders }));
+    local?.save([item]);
     if (values.json) return console.log(JSON.stringify(item, null, 2));
-    console.log(`${item.title} is on the Copy page → ${item.page}`);
+    console.log(item.page ? `${item.title} is on the Copy page → ${item.page}` : `${item.title} is in Copy in the Slipway app`);
     console.log(values.thread ? "the owner's markup comes to the thread as rounds" : `no --thread: collect the owner's markup with \`slipway copy wait ${id}\``);
     return;
   }
@@ -634,6 +641,7 @@ async function main() {
       path: { type: "string" },
       options: { type: "string" },
       browser: { type: "boolean" },
+      once: { type: "boolean" },
       revoke: { type: "string" },
       platform: { type: "string" },
       author: { type: "string" },
@@ -688,11 +696,8 @@ async function main() {
         agent: cap(values.agent || process.env.SLIPWAY_AGENT || agentFromEnv()),
         path: values["look-at"] && "/" + values["look-at"].trim().replace(/^\/+/, ""),
       };
-      const isCloudManifest =
-        config.deployMode === "manifest" ||
-        new URL(config.apiUrl).origin === new URL(config.cloudUrl).origin;
       let result: any;
-      if (isCloudManifest) {
+      if (config.cloud) {
         if (plan.kind === "process") {
           fail(
             `${plan.framework} is a Node process app (\`${plan.start ?? values.start}\`). Slipway Cloud hosts static builds and mockups; deploy process apps to a self-hosted Slipway server (see docs/self-hosting.md).`,
@@ -772,6 +777,11 @@ async function main() {
         });
         console.log(`\nOnce they're dealt with: slipway feedback ${name} done ${notes.map((n: { id: string }) => n.id).join(" ")}`);
       }
+      break;
+    }
+    case "connect": {
+      if (!config.cloud) fail("connect requires Slipway Cloud. Run slipway login first.");
+      await connect(token(), Boolean(values.once));
       break;
     }
     case "sessions": {

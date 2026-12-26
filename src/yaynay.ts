@@ -1,3 +1,4 @@
+import { MEDIA_RE, isVideo } from "./media.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -70,7 +71,7 @@ export type Batch = {
 };
 
 const BATCH_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-export const MEDIA_RE = /^[0-9a-f]{16}\.(jpg|png|gif|webp|mp4|mov)$/;
+export { MEDIA_RE, isVideo } from "./media.ts";
 const CARD_RE = /^[0-9a-f]{8}$/;
 const MAX_CARDS = 200; // per batch
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -84,7 +85,6 @@ export const MEDIA_TYPES: Record<string, string> = {
   ".mp4": "video/mp4",
   ".mov": "video/quicktime",
 };
-export const isVideo = (file: string) => /\.(mp4|mov)$/.test(file);
 
 export const root = () => path.join(config.home, "yaynay");
 const batchDir = (batch: string) => path.join(root(), batch);

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { nativeAgent } from "../src/agents.ts";
 import { useServer } from "./helpers.ts";
 
 const dir = mkdtempSync(path.join(os.tmpdir(), "slipway-agents-"));
@@ -35,7 +36,7 @@ async function page(route: string, method = "GET", data?: object) {
 }
 
 test("session discovery is local and review targets are explicit", async () => {
-  for (const agent of ["codex", "claude", "pi", "cursor", "opencode", "gemini", "copilot", "t3"]) {
+  for (const agent of ["codex", "claude", "pi", "cursor", "opencode", "gemini", "copilot", "t3", "antigravity", "vscode"]) {
     assert.equal(JSON.parse(await s.slipway("sessions", agent, "--json"))[0].id, agent + ":abc");
   }
   assert.match(await s.slipway("sessions", "claude"), /claude:abc .*Studio · Draft/);
@@ -118,4 +119,11 @@ test("an explicitly prefixed T3 session uses Switchyard without falling back to 
     assert.equal(sent().at(-1).id, "t3:abc");
     if (existsSync(path.join(dir, "t3.log"))) assert.doesNotMatch(readFileSync(path.join(dir, "t3.log"), "utf8"), /Send via Switchyard/);
   } finally { rmSync(fail); }
+});
+
+
+test("Switchyard accepts opaque T3 launch and VS Code session ids without decoding them", () => {
+  assert.equal(nativeAgent("t3:launch:" + "folder%2F".repeat(45)), "t3");
+  assert.equal(nativeAgent("vscode:one~two"), "vscode");
+  assert.throws(() => nativeAgent("t3:launch:%invalid"));
 });
