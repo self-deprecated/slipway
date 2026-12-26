@@ -545,6 +545,8 @@ let viewN = 0;          // the revision on screen
 let playing = null;     // skips the animation
 let showChanges = true, feed = false, held = false;
 let dirty = false, saveTimer = null, saving = null, lastRange = null, kfocus = null, approveArmed = 0, pollToken = 0, loading = null, shownAt = 0;
+let synced = null;      // the draft as the server last had it from here (see `collect`): what differs isn't saved yet
+let deaf = 0;           // until when keys do nothing: they were meant for a text that was just replaced
 const tab = uid();      // names this page to the server, so its own saves don't end its long poll
 const segsCache = new Map();
 
@@ -603,6 +605,7 @@ function hydrate() {
   }
   held = !!d?.held;
   dirty = false;
+  synced = collect();
   syncLock();
 }
 function syncLock() {
@@ -649,7 +652,7 @@ async function save() {
   if (!body.text.trim()) return toast("The text can't be empty; undo with ⌘/Ctrl Z");
   dirty = false;
   saving = api("PUT", `items/${enc(id)}/draft?${known()}`, body).then(whole).then(
-    (v) => { if (item?.id === id) receive(v); },
+    (v) => { if (item?.id === id) { synced = body; receive(v); } },
     async (err) => {
       toast(err.message);
       const v = err.status === 409 && item?.id === id && (await api("GET", `items/${enc(id)}?have=`).catch(() => null));
@@ -672,6 +675,55 @@ async function whole(v) {
   return api("GET", `items/${enc(v.id)}?have=`);
 }
 
+// Puts on the text just drawn what `mine` (the editor as it was) had and the server hadn't got yet. An edit goes back in
+// where the words around it are still there. One to words that changed too, or to a text that's locked now, is kept as a
+// note, so the agent's words are never overwritten unseen and nothing the owner wrote is gone.
+function keepUnsaved(mine, was) {
+  const now = carry(was.text, mine.text, liveText()), locked = !!item.round || !!item.approved, text = [];
+  const said = (s) => { for (let i = 0; i < s.length; i += 2000) text.push(s.slice(i, i + 2000)); }; // a note's limit
+  for (const e of locked ? [...now.put, ...now.left] : now.left) {
+    const del = e.del.trim(), ins = e.ins.trim();
+    if (del || ins) said(!ins ? `Cut “${del}”` : !del ? `Add “${ins}”` : `“${del}” → “${ins}”`);
+  }
+  const placed = locked ? [] : now.put;
+  for (const e of [...placed].reverse()) replaceRange(ed, e.at, e.at + e.del.length, e.ins);
+  let marks = 0;
+  const had = new Map([...was.chips, ...was.comments, ...was.notes].map((m) => [m.id, m.text]));
+  const each = (kind, all, place) => all.forEach((m) => {
+    if (had.get(m.id) === m.text) return; // the server has it, or has sent it
+    marks++;
+    const there = notes.get(m.id);
+    if (item.approved) said(m.text);
+    else if (there?.state === "draft") { there.text = m.text; if (kind === "chip") groupEls(m.id).forEach((c) => (c.textContent = m.text)); }
+    else place(m, there ? uid() : m.id);
+  });
+  each("chip", mine.chips, (m, id) => {
+    const at = locked ? null : now.move(m.at);
+    if (at === null) return said(`${m.at ? `After “${clip(mine.text.slice(Math.max(0, m.at - 60), m.at), 60)}”` : "At the start"}: ${m.text}`);
+    notes.set(id, { kind: "chip", text: m.text, state: "draft" });
+    placeChip(makeChip(id, m.text, "draft"), at);
+  });
+  each("comment", mine.comments, (m, id) => {
+    const quote = m.lost ? m.quote : mine.text.slice(m.start, m.end), t = liveText(), near = m.lost ? 0 : now.move(m.start) ?? m.start;
+    let best = -1;
+    if (!m.lost) for (let at = t.indexOf(quote); at >= 0; at = t.indexOf(quote, at + 1)) if (best < 0 || Math.abs(at - near) < Math.abs(best - near)) best = at;
+    notes.set(id, { kind: "comment", text: m.text, state: "draft", lost: best < 0, quote });
+    if (best >= 0) wrapRange(ed, best, best + quote.length, markOf(id, "draft"));
+  });
+  each("note", mine.notes, (m, id) => notes.set(id, { kind: "note", text: m.text, state: "draft" }));
+  if (!placed.length && !marks && !text.length) return null;
+  if (item.approved) { // takes no markup, so it waits in the box for one
+    const w = $("#wholein");
+    w.value = [w.value.trim(), ...text].filter(Boolean).join(" · "); $("#wquick").hidden = true;
+    toast("Approved meanwhile. What you hadn't saved is in the note on the whole post, should you reopen it");
+    return null;
+  }
+  for (const t of text) notes.set(uid(), { kind: "note", text: t, state: "draft" });
+  held ||= mine.held;
+  toast(text.length ? "The text changed as you wrote; what doesn't fit it any more is kept as a note" : "The text changed as you wrote; your changes are on the new one");
+  return { move: now.move };
+}
+
 // Replies can come out of order. One asked for before the state on screen came, and no newer than it, has
 // nothing to tell. One asked for since is what the server has now, even if older (restored from a backup).
 const late = (v) => item?.id === v.id && v.asked < shownAt && v.updated <= item.updated;
@@ -688,24 +740,39 @@ function receive(v, force) {
   const wasLatest = !before || before.id !== v.id || viewN === before.revisions.at(-1).n;
   if (playing) playing();
   const typing = pop.querySelector("textarea")?.value.trim() || document.querySelector(".chip.composing input")?.value.trim();
+  const mine = ed && before?.id === v.id ? collect() : null, was = synced;
+  const sel = getSelection(), caret = mine && document.activeElement === ed && sel.rangeCount ? offsetOf(ed, sel.focusNode, sel.focusOffset) : null;
   pop._close = null; // the comment being written can't land in the redrawn text, so it's kept below instead
   closePop(); hideBubble(); clearFocus(); // they point into the text about to be redrawn
   clearTimeout(saveTimer); saveTimer = null; dirty = false; // the server's draft is the draft now
   hydrate();
+  const kept = mine && keepUnsaved(mine, was);
   if (typing) {
     const w = $("#wholein");
-    if (!w.value.trim()) { w.value = typing; $("#wquick").hidden = true; toast("The text changed under your comment; it's in the note on the whole post"); }
+    if (w.value.trim() && !item.approved) addNote(typing);
+    else { w.value = [w.value.trim(), typing].filter(Boolean).join(" · "); $("#wquick").hidden = true; toast("The text changed under your comment; it's in the note on the whole post"); }
   }
   if (wasLatest) viewN = latest().n;
-  if (item.unseen && !document.hidden) reveal(); else refresh();
+  const goOn = kept && caret !== null, at = goOn && editable() ? kept.move(caret) : null;
+  if (at !== null) { // no playing in, and the caret where it was
+    refresh();
+    if (item.unseen) { item.unseen = false; seen(viewN); }
+    ed.focus({ preventScroll: true });
+    sel.collapse(...locate(ed, at, true));
+  } else {
+    if (typing || caret !== null) deaf = Date.now() + 1000;
+    if (item.unseen && !document.hidden) reveal(); else refresh();
+    if (goOn) $("#wholein").focus({ preventScroll: true }); // what they were writing is a note now: so is the rest of it
+  }
+  if (kept) touch();
 }
+const seen = (n) => api("POST", `items/${enc(item.id)}/seen?${known()}`, { revision: n }).then((v) => { if (item?.id === v.id && !late(v)) { item.unseen = v.unseen; item.seen = v.seen; renderItems(); } }, () => {});
 
 // A revision the owner hasn't seen arrive plays in, where they're looking.
 function reveal() {
   const last = latest(), segs = segsFor(last.n);
   viewN = last.n;
-  const mark = () => api("POST", `items/${enc(item.id)}/seen?${known()}`, { revision: last.n }).then((v) => { if (item?.id === v.id && !late(v)) { item.unseen = v.unseen; item.seen = v.seen; renderItems(); } }, () => {});
-  if (!segs) { item.unseen = false; mark(); return refresh(); }
+  if (!segs) { item.unseen = false; seen(last.n); return refresh(); }
   closePop(); clearFocus();
   playing = () => {};
   mount(true);
@@ -714,7 +781,7 @@ function reveal() {
     playing = null;
     syncLock();
     ed.classList.add("fresh"); setTimeout(() => ed.classList.remove("fresh"), 2600);
-    item.unseen = false; mark();
+    item.unseen = false; seen(last.n);
     refresh();
   });
   playing = skip;
@@ -813,8 +880,10 @@ async function restore(n) {
   const lose = ownEdits().length || draftNotes().some((x) => x.kind === "chip");
   if (lose && !confirm(`Bring revision ${n} back? Your unsent edits and comments at a spot go; comments on words and notes stay.`)) return;
   await save();
+  // The edits and comments at a spot go, even if that save failed. Said first: the long poll may bring the revision before the reply.
+  const was = synced, gone = synced = { ...was, text: liveText(), chips: collect().chips };
   try { receive(await api("POST", `items/${enc(item.id)}/restore?have=`, { revision: n }), true); viewN = latest().n; refresh(); toast(`Revision ${n} is the live text again`); }
-  catch (err) { toast(err.message); }
+  catch (err) { if (synced === gone) synced = was; toast(err.message); }
 }
 function replay() {
   const segs = segsFor(viewN); if (!segs || playing) return;
@@ -1323,6 +1392,7 @@ document.addEventListener("keydown", (e) => {
   const t = e.target;
   if (t.closest?.("input, textarea, [contenteditable='true'], [contenteditable='plaintext-only']") || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
   const key = e.key;
+  if (Date.now() < deaf) { deaf = Date.now() + 1000; return e.preventDefault(); } // still typing on
   if ((key === "Enter" || key === " ") && t.closest?.("button, a, select")) return; // the button's own
   const done = () => e.preventDefault();
   if (key === "?") return done(), (helpFrom = document.activeElement), toggleHelp(true);
