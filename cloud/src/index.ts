@@ -183,10 +183,14 @@ async function handlePreview(req: Request, env: Env, url: URL, app: string, wsSl
     return Response.redirect(`${url.origin}${resolved.redirect}${url.search}`, 301);
   }
   const etag = `"${resolved.sha256}"`;
-  if (req.headers.get("if-none-match") === etag) {
+  if (etagMatches(req.headers.get("if-none-match"), etag)) {
     return new Response(null, { status: 304, headers: { etag, "x-robots-tag": "noindex, nofollow" } });
   }
   const hasRange = req.headers.has("range");
+  const rangeStart = /^bytes=(\d+)-\d*$/.exec(req.headers.get("range") ?? "")?.[1];
+  if (rangeStart && Number(rangeStart) >= resolved.size!) {
+    return new Response(null, { status: 416, headers: { "content-range": `bytes */${resolved.size}`, "x-robots-tag": "noindex, nofollow" } });
+  }
   const obj = hasRange
     ? await env.BLOBS.get(resolved.key!, { range: req.headers })
     : await env.BLOBS.get(resolved.key!);
@@ -208,6 +212,11 @@ async function handlePreview(req: Request, env: Env, url: URL, app: string, wsSl
   }
   headers.set("content-length", String(obj.size));
   return new Response(req.method === "HEAD" ? null : obj.body, { status: 200, headers });
+}
+
+/** If-None-Match uses weak comparison: Cloudflare's edge may turn our tag into `W/"..."` when it compresses a file. */
+function etagMatches(header: string | null, etag: string): boolean {
+  return (header ?? "").split(",").some((tag) => ["*", etag, `W/${etag}`].includes(tag.trim()));
 }
 
 function safeRedirectPath(raw: string): string {
