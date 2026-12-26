@@ -5,8 +5,8 @@ import { after, before, beforeEach, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // Newer than this package's Node types.
-const { registerHooks } = process.getBuiltinModule("node:module") as any;
-const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as any;
+const { registerHooks } = (process as any).getBuiltinModule("node:module");
+const { DatabaseSync } = (process as any).getBuiltinModule("node:sqlite");
 
 // Run the real Durable Object on Node, with SQLite in memory.
 registerHooks({
@@ -49,7 +49,7 @@ const state = async () => (await owner("GET", "deliveries")).deliveries.map((d: 
 // The CLI as agents have it, talking to the workspace over HTTP.
 const server = http.createServer(async (req, res) => {
   const reply = fetchAs(undefined, req.method!, req.url!);
-  if (req.url!.includes("wait=")) waits++;
+  if (/wait=[1-9]/.test(req.url!)) waits++; // the first read, wait=0, returns at once
   const { status } = await reply;
   res.writeHead(status).end(await (await reply).text());
 });
@@ -76,7 +76,7 @@ beforeEach(async () => {
   const exec = (sql: string, ...args: any[]) => {
     if (/^\s*CREATE/.test(sql)) return db.exec(sql);
     const rows = db.prepare(sql).all(...args);
-    return { toArray: () => rows };
+    return { toArray: () => rows, one: () => rows[0] };
   };
   const ctx = { storage: { sql: { exec }, setAlarm: async () => {} }, waitUntil: () => {}, getWebSockets: () => [] };
   workspace = new WorkspaceDO(ctx, { API_DOMAIN: "api.test", PREVIEW_DOMAIN: "slipway.link", BLOBS: { put: async () => {} } });
@@ -137,17 +137,19 @@ test("the reply is the one self-hosted Slipway gives: the batch as it was before
   assert.deepEqual(got, JSON.parse(JSON.stringify({ ...selfHosted.overview(batch), list, summary: selfHosted.summary(batch, list) })));
   assert.deepEqual([got.ready, got.list[0].verdict.flushed], [true, undefined]);
 
-  const next = await agent("GET", "batches/b");
+  const next = await agent("GET", "batches/b?wait=0");
   assert.deepEqual([next.ready, next.list[0].verdict.flushed], [false, new Date().toISOString()]);
 });
 
-test("only an agent's read of a ready batch marks its answers as delivered", async () => {
+test("only an agent's wait for a ready batch marks its answers as delivered", async () => {
   await answer(0);
-  assert.equal((await agent("GET", "batches/b")).ready, false); // the owner is still answering
+  assert.equal((await agent("GET", "batches/b?wait=0")).ready, false); // the owner is still answering
   assert.equal(await state(), "saved 1");
   mock.timers.tick(PAUSE);
   for (const path of ["batches/b", "batches/b?wait=5"]) assert.equal((await owner("GET", path)).ready, true);
   assert.equal(await state(), "saved 1");
-  assert.equal((await agent("GET", "batches/b")).ready, true); // `slipway yaynay wait` starts with this read
+  assert.equal((await agent("GET", "batches/b")).ready, true); // only a look
+  assert.equal(await state(), "saved 1");
+  assert.equal((await agent("GET", "batches/b?wait=0")).ready, true); // `slipway yaynay wait` starts with this read
   assert.equal(await state(), "delivered 0");
 });
