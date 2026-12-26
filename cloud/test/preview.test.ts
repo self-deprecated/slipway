@@ -3,8 +3,8 @@ import { beforeEach, mock, test } from "node:test";
 import { sha256Hex, signToken } from "../src/crypto.ts";
 
 // Newer than this package's Node types.
-const { registerHooks } = process.getBuiltinModule("node:module") as any;
-const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as any;
+const { registerHooks } = (process as any).getBuiltinModule("node:module");
+const { DatabaseSync } = (process as any).getBuiltinModule("node:sqlite");
 
 // Run the real Worker and Durable Objects on Node: SQLite in memory, R2 as a Map.
 registerHooks({
@@ -27,7 +27,7 @@ function storage() {
   const exec = (sql: string, ...args: any[]) => {
     if (/^\s*CREATE/.test(sql)) return db.exec(sql);
     const rows = db.prepare(sql).all(...args);
-    return { toArray: () => rows };
+    return { toArray: () => rows, one: () => rows[0] };
   };
   return { sql: { exec }, getAlarm: async () => null, setAlarm: async () => {} };
 }
