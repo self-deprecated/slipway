@@ -40,12 +40,22 @@ import {
 } from "./types";
 
 // Fields of stored cards and verdicts. SQLite uses an index on one only for a query with the very same expression.
-// json_valid: a malformed row must not fail an insert or, while an index is built, the constructor.
+// json_valid: a malformed row must not fail an insert or the building of an index.
 const jsonField = (column: string, path: string) => `iif(json_valid(${column}), ${column} ${path}, NULL)`;
 const ANSWERED_AT = jsonField("verdict_json", "->> '$.at'");
 const FLUSHED_AT = jsonField("verdict_json", "->> '$.flushed'");
 const VERDICT = jsonField("verdict_json", "->> '$.verdict'");
 const CHANNEL = jsonField("card_json", "-> '$.channel'"); // as JSON: a name cut inside an emoji is not valid text
+
+/**
+ * What keeps the app's Yay/Nay calls fast in a large workspace. The calls are right without them, only slower.
+ * An index is built once per workspace: to change one, give it a new name.
+ */
+const CARD_INDEXES = [
+  `idx_cards_answered ON yaynay_cards(${ANSWERED_AT}) WHERE verdict_json IS NOT NULL`,
+  `idx_cards_flushed ON yaynay_cards(${FLUSHED_AT}) WHERE ${FLUSHED_AT} IS NOT NULL`,
+  `idx_cards_verdict ON yaynay_cards(${VERDICT}, ${CHANNEL})`, // no verdict: a waiting card
+];
 
 const isVideo = (file: string) => /\.(mp4|mov)$/.test(file);
 
@@ -125,6 +135,7 @@ export class WorkspaceDO extends DurableObject<Env> {
   private sql: SqlStorage;
   private noteWaiters = new Map<string, Set<Waiter>>();
   private batchWaiters = new Map<string, Set<Waiter>>();
+  private cardIndexesStarted = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -198,10 +209,6 @@ export class WorkspaceDO extends DurableObject<Env> {
         verdict_json TEXT,
         PRIMARY KEY (batch, id)
       );
-      CREATE INDEX IF NOT EXISTS idx_cards_waiting ON yaynay_cards(batch) WHERE verdict_json IS NULL;
-      CREATE INDEX IF NOT EXISTS idx_cards_rates ON yaynay_cards(${CHANNEL}, ${VERDICT}) WHERE verdict_json IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS idx_cards_answered ON yaynay_cards(${ANSWERED_AT}) WHERE verdict_json IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS idx_cards_flushed ON yaynay_cards(${FLUSHED_AT}) WHERE ${FLUSHED_AT} IS NOT NULL;
       CREATE TABLE IF NOT EXISTS yaynay_media (
         batch TEXT NOT NULL,
         file TEXT NOT NULL,
@@ -1326,6 +1333,26 @@ export class WorkspaceDO extends DurableObject<Env> {
     return { batch: row.batch, created: row.created_at, updated: row.updated_at, sent: row.sent_at ?? undefined, cards };
   }
 
+  /**
+   * Build the missing card indexes once the current response is out, one at a time so other requests get in between.
+   * One that fails or is cut off is tried again the next time this object starts.
+   */
+  private indexCardsLater() {
+    if (this.cardIndexesStarted) return;
+    this.cardIndexesStarted = true;
+    const build = async () => {
+      for (const index of CARD_INDEXES) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        try {
+          this.sql.exec(`CREATE INDEX IF NOT EXISTS ${index}`);
+        } catch (err) {
+          console.error("card index:", (err as Error).message);
+        }
+      }
+    };
+    this.ctx.waitUntil(build());
+  }
+
   /** Every batch with every card. Slow in a large workspace: not for anything the app polls. */
   private listBatches() {
     const names = this.sql
@@ -1341,29 +1368,36 @@ export class WorkspaceDO extends DurableObject<Env> {
     const agent = !caller.person;
 
     if (resource === "deck" && !batchName && method === "GET") {
+      this.indexCardsLater();
       const first = url.searchParams.get("batch") ?? "";
       const cards = this.sql
         .exec<{ batch: string; card_json: string; verdict_json: null }>(
           `SELECT c.batch, card_json, verdict_json FROM yaynay_cards c JOIN yaynay_batches b ON b.batch = c.batch
-           WHERE verdict_json IS NULL ORDER BY c.batch = ? DESC, b.created_at, b.rowid DESC, seq`,
+           WHERE verdict_json IS NULL AND ${VERDICT} IS NULL ORDER BY c.batch = ? DESC, b.created_at, b.rowid DESC, seq`,
           first,
         )
         .toArray()
         .map((r) => ({ batch: r.batch, ...readCard(r) }));
-      const answered = this.sql
-        .exec<{ channel: string | null; yay: number; nay: number }>(
-          `SELECT ${CHANNEL} AS channel, COUNT(*) FILTER (WHERE ${VERDICT} = 'yay') AS yay, COUNT(*) FILTER (WHERE ${VERDICT} = 'nay') AS nay
-           FROM yaynay_cards WHERE verdict_json IS NOT NULL GROUP BY 1`,
-        )
-        .toArray();
-      const byChannel = new Map(
-        answered.map(({ channel, yay, nay }) => [channel === null ? undefined : JSON.parse(channel), { yay, nay, likeRate: likeRate(yay, nay) }]),
+      const byChannel = new Map<string | undefined, { yay: number; nay: number }>();
+      for (const { verdict, channel, n } of this.sql.exec<{ verdict: string; channel: string | null; n: number }>(
+        `SELECT ${VERDICT} AS verdict, ${CHANNEL} AS channel, COUNT(*) AS n FROM yaynay_cards WHERE ${VERDICT} > '' GROUP BY 1, 2`,
+      ).toArray()) {
+        const name = channel === null ? undefined : JSON.parse(channel);
+        const rate = byChannel.get(name) ?? { yay: 0, nay: 0 };
+        if (verdict === "yay" || verdict === "nay") rate[verdict] = n;
+        byChannel.set(name, rate);
+      }
+      const rates = Object.fromEntries(
+        [...byChannel.keys()].sort().map((name) => {
+          const { yay, nay } = byChannel.get(name)!;
+          return [name, { yay, nay, likeRate: likeRate(yay, nay) }];
+        }),
       );
-      const rates = Object.fromEntries([...byChannel.keys()].sort().map((channel) => [channel, byChannel.get(channel)]));
       return jsonResponse({ cards, rates });
     }
 
     if (resource === "deliveries" && !batchName && method === "GET") {
+      this.indexCardsLater();
       const now = Date.now();
       // The only batches computeDelivery can return: an unsent answer from the last day, or answers delivered in the last 15 minutes.
       const deliveries = this.sql
@@ -1383,6 +1417,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     }
 
     if (resource === "history" && !batchName && method === "GET") {
+      this.indexCardsLater();
       const limit = Math.min(Math.max(Math.floor(Number(url.searchParams.get("limit"))) || 100, 1), 500);
       const before = url.searchParams.get("before") || "~"; // "~" sorts after every date
       const answered = this.sql
@@ -1866,7 +1901,8 @@ function batchOverview(b: { batch: string; created: string; updated: string; sen
 const UNSENT_SHOWN_MS = 24 * 3600_000;
 const DELIVERED_SHOWN_MS = 15 * 60_000;
 
-function computeDelivery(b: { batch: string; cards: Card[]; sent?: string }, now: number, hasWaiter: boolean) {
+/** The deliveries call reads only the batches this can return something for: change its query along with these rules. */
+export function computeDelivery(b: { batch: string; cards: Card[]; sent?: string }, now: number, hasWaiter: boolean) {
   const pending = batchUndelivered(b);
   const last = b.cards.reduce((t, c) => (c.verdict?.flushed && c.verdict.flushed > t ? c.verdict.flushed : t), "");
   const delivered = last || undefined;
