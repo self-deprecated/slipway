@@ -1,3 +1,4 @@
+import * as copy from "../../src/copy-model.ts";
 import { DurableObject } from "cloudflare:workers";
 import { base64Decode, randomBase64Url, randomHex, sealPush, sha256Hex } from "./crypto";
 import {
@@ -116,6 +117,7 @@ type Waiter = { resolve: () => void; timer: ReturnType<typeof setTimeout> };
 export class WorkspaceDO extends DurableObject<Env> {
   private sql: SqlStorage;
   private noteWaiters = new Map<string, Set<Waiter>>();
+  private copyWaiters = new Map<string, Set<Waiter>>();
   private batchWaiters = new Map<string, Set<Waiter>>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -197,6 +199,19 @@ export class WorkspaceDO extends DurableObject<Env> {
         size INTEGER NOT NULL,
         PRIMARY KEY (batch, file)
       );
+      CREATE TABLE IF NOT EXISTS copy_items (
+        id TEXT PRIMARY KEY, created TEXT NOT NULL, overview TEXT NOT NULL, due INTEGER, item TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_copy_due ON copy_items(due);
+      CREATE TABLE IF NOT EXISTS copy_media (
+        batch TEXT NOT NULL, file TEXT NOT NULL, content_type TEXT NOT NULL, size INTEGER NOT NULL,
+        PRIMARY KEY (batch, file)
+      );
+      CREATE TABLE IF NOT EXISTS review_routes (
+        route TEXT PRIMARY KEY, token TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
+        pending INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_pending ON review_routes(token, pending);
       CREATE TABLE IF NOT EXISTS devices (
         push_id TEXT PRIMARY KEY,
         key_b64 TEXT NOT NULL,
@@ -257,9 +272,9 @@ export class WorkspaceDO extends DurableObject<Env> {
   }
 
   private async ensureSeeded(wsId: string, wsSlug: string) {
+    if (this.getMeta("seeded")) return;
     this.setMeta("workspaceId", wsId);
     this.setMeta("slug", wsSlug);
-    if (this.getMeta("seeded")) return;
     this.setMeta("seeded", "1");
     // Seed a welcome static preview + a sample comparison Yay/Nay card so first sign-in & App Review have live content.
     const htmlBytes = new TextEncoder().encode(WELCOME_HTML);
@@ -334,15 +349,20 @@ export class WorkspaceDO extends DurableObject<Env> {
   }
 
   private scheduleNextAlarm() {
-    // Schedule an hourly maintenance alarm if anything has an expiry or finished batch.
-    const next = Date.now() + 3600_000;
-    this.ctx.storage.setAlarm(next).catch(() => {});
+    // A maintenance sweep must never postpone a draft that's about to be sent.
+    const due = this.sql.exec<{ due: number | null }>("SELECT MIN(due) AS due FROM copy_items").one().due;
+    const next = Math.min(due ?? Infinity, Date.now() + 3600_000);
+    this.ctx.waitUntil(this.ctx.storage.setAlarm(next));
   }
 
   async alarm() {
     const wsId = this.getMeta("workspaceId");
     if (!wsId) return;
     const now = Date.now();
+    for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM copy_items WHERE due <= ?", now).toArray()) {
+      const item = this.readCopy(id);
+      if (copy.takeDraft(item)) this.writeCopy(item);
+    }
     // 1. Sweep expired apps.
     const expiredApps = this.sql
       .exec<{ name: string }>("SELECT name FROM apps WHERE expires_at IS NOT NULL AND expires_at <= ?", now)
@@ -379,7 +399,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     // Reschedule if anything still has an expiration.
     const remaining = this.sql
       .exec<{ c: number }>(
-        "SELECT (SELECT COUNT(*) FROM apps WHERE expires_at IS NOT NULL) + (SELECT COUNT(*) FROM yaynay_batches WHERE finished_at IS NOT NULL) AS c",
+        "SELECT (SELECT COUNT(*) FROM apps WHERE expires_at IS NOT NULL) + (SELECT COUNT(*) FROM yaynay_batches WHERE finished_at IS NOT NULL) + (SELECT COUNT(*) FROM copy_items WHERE due IS NOT NULL) AS c",
       )
       .toArray()[0]?.c;
     if (remaining && remaining > 0) this.scheduleNextAlarm();
@@ -473,6 +493,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     this.sql.exec("DELETE FROM yaynay_media WHERE batch = ?", batch);
     this.sql.exec("DELETE FROM yaynay_cards WHERE batch = ?", batch);
     this.sql.exec("DELETE FROM yaynay_batches WHERE batch = ?", batch);
+    this.sql.exec("DELETE FROM review_routes WHERE kind = 'batch' AND name = ?", batch);
   }
 
   private async pushNotification(note: Record<string, unknown>, category?: string) {
@@ -647,6 +668,9 @@ export class WorkspaceDO extends DurableObject<Env> {
         "yaynay_batches",
         "yaynay_cards",
         "yaynay_media",
+        "copy_items",
+        "copy_media",
+        "review_routes",
         "devices",
         "tokens",
         "tickets",
@@ -718,6 +742,22 @@ export class WorkspaceDO extends DurableObject<Env> {
     if (resource === "tokens") {
       if (!caller.owner && !caller.person) throw new HttpError(403, "only workspace owners manage tokens");
       return await this.handleTokens(req, caller, seg1);
+    }
+
+    if (["copy", "reviews", "yaynay"].includes(resource) && caller.apps) {
+      throw new HttpError(403, "app-scoped tokens cannot access workspace reviews");
+    }
+    if (resource === "reviews" && !seg1 && !caller.person) {
+      if (method === "GET") return jsonResponse(this.pendingReviews(caller.id));
+      if (method === "POST") {
+        const { route, key } = await req.json<{ route: string; key: string }>();
+        if (typeof route !== "string" || typeof key !== "string" || !key) throw new HttpError(400, "expected a receipt");
+        this.ackReview(caller.id, route, key);
+        return jsonResponse({ ok: true });
+      }
+    }
+    if (resource === "copy") {
+      return await this.handleCopy(req, url, caller, url.pathname.split("/").slice(3).map(decodeURIComponent));
     }
 
     if (resource === "yaynay") {
@@ -1294,6 +1334,261 @@ export class WorkspaceDO extends DurableObject<Env> {
     return jsonResponse({ error: "not found" }, 404);
   }
 
+  private async reviewMedia(req: Request, caller: CallerCtx, kind: "copy" | "yaynay", batchName: string, id?: string) {
+    const method = req.method;
+    const agent = !caller.person;
+    const key = (file: string) => `ws/${caller.workspaceId}/${kind}/${batchName}/${file}`;
+    if (!id && method === "POST") {
+      if (!agent) throw new HttpError(403, "only agents upload media");
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      const ext = sniffMedia(bytes);
+      if (!ext) throw new HttpError(415, "media are JPEG, PNG, GIF or WebP images, or MP4/MOV videos");
+      if (isVideo(`x.${ext}`)) {
+        if (bytes.length > MAX_VIDEO_BYTES) throw new HttpError(413, "video is larger than 50 MB");
+        const seconds = mp4SecondsFromBuffer(bytes);
+        if (seconds === null) throw new HttpError(415, "could not read the video's length; send an MP4 or MOV");
+        if (seconds > MAX_VIDEO_SECONDS) throw new HttpError(413, `the video is ${Math.round(seconds)} s; keep it to ${MAX_VIDEO_SECONDS} s`);
+      } else if (bytes.length > MAX_IMAGE_BYTES) {
+        throw new HttpError(413, "images are at most 20 MB");
+      }
+      const hash = (await sha256Hex(bytes)).slice(0, 16);
+      const file = `${hash}.${ext}`;
+      const contentType = MEDIA_TYPES[`.${ext}`] ?? "application/octet-stream";
+      await this.env.BLOBS.put(key(file), bytes, {
+        httpMetadata: { contentType },
+      });
+      this.sql.exec(
+        `INSERT OR REPLACE INTO ${kind}_media (batch, file, content_type, size) VALUES (?, ?, ?, ?)`,
+        batchName,
+        file,
+        contentType,
+        bytes.length,
+      );
+      return jsonResponse({ file }, 201);
+    }
+
+    if (id && (method === "GET" || method === "HEAD")) {
+      if (!MEDIA_RE.test(id)) throw new HttpError(404, `no media ${id}`);
+      const obj = await this.env.BLOBS.get(key(id));
+      if (!obj) throw new HttpError(404, `no media ${id} in batch ${batchName}`);
+      const ext = id.slice(id.lastIndexOf("."));
+      const headers = new Headers({
+        "content-type": MEDIA_TYPES[ext] ?? "application/octet-stream",
+        "cache-control": "private, max-age=86400",
+        "content-length": String(obj.size),
+        "accept-ranges": "bytes",
+      });
+      return new Response(method === "HEAD" ? null : obj.body, { headers });
+    }
+
+    return jsonResponse({ error: "not found" }, 404);
+  }
+
+  // Only the submitting CLI knows which local session a route represents.
+  private newRoute(token: string, kind: "copy" | "batch", name: string) {
+    const route = randomHex(16);
+    this.sql.exec("INSERT INTO review_routes (route, token, kind, name) VALUES (?, ?, ?, ?)", route, token, kind, name);
+    return route;
+  }
+
+  private pendingReviews(token: string) {
+    const routes = this.sql.exec<{ route: string; kind: string; name: string }>(
+      "SELECT route, kind, name FROM review_routes WHERE token = ? AND pending = 1", token,
+    ).toArray();
+    const reviews: { route: string; key: string; message: string }[] = [];
+    for (const { route, kind, name } of routes) {
+      if (kind === "copy") {
+        const first = this.readCopy(name).outbox[0];
+        if (first) reviews.push({ route, key: first.reviewId!, message: first.text });
+        continue;
+      }
+      const batch = this.loadBatch(name);
+      const pending = batch ? batchUndelivered(batch).filter(c => c.thread === route) : [];
+      if (!batch || !pending.length) {
+        this.sql.exec("UPDATE review_routes SET pending = 0 WHERE route = ?", route);
+        continue;
+      }
+      // Freeze a summary before handing it to the connector. Later answers wait for its receipt.
+      const prior = pending.find(c => c.verdict!.reviewId)?.verdict!.reviewId;
+      if (!prior && !batchReady(batch)) continue;
+      const key = prior ?? randomHex(16);
+      const cards = pending.filter(c => c.verdict!.reviewId === prior).slice(0, 20);
+      if (!prior) for (const card of cards) {
+        card.verdict!.reviewId = key;
+        this.saveVerdict(name, card);
+      }
+      reviews.push({ route, key, message: renderSummary({ batch: name, cards }, cards) });
+    }
+    return reviews;
+  }
+
+  private saveVerdict(batch: string, card: Card) {
+    this.sql.exec("UPDATE yaynay_cards SET verdict_json = ? WHERE batch = ? AND id = ?", JSON.stringify(card.verdict), batch, card.id);
+  }
+
+  private ackReview(token: string, route: string, key: string) {
+    const row = this.sql.exec<{ kind: string; name: string }>(
+      "SELECT kind, name FROM review_routes WHERE token = ? AND route = ?", token, route,
+    ).toArray()[0];
+    if (!row) throw new HttpError(404, "unknown review route");
+    if (row.kind === "copy") {
+      const item = this.readCopy(row.name);
+      const first = item.outbox[0];
+      if (first?.reviewId === key && copy.markDelivered(item, [first])) this.writeCopy(item);
+      // Reopening while the connector is sending an approval requires a correction
+      // only if that specific approval actually reached the session.
+      if (item.withdrawnApproval === key) {
+        delete item.withdrawnApproval;
+        copy.reopenedAfterSend(item);
+        this.writeCopy(item);
+      }
+      return;
+    }
+    const batch = this.loadBatch(row.name);
+    if (!batch) return;
+    for (const c of batchUndelivered(batch)) {
+      if (c.thread !== route || c.verdict!.reviewId !== key) continue;
+      c.verdict!.flushed = new Date().toISOString();
+      this.saveVerdict(row.name, c);
+    }
+    if (!batchUndelivered(batch).some(c => c.thread === route)) {
+      this.sql.exec("UPDATE review_routes SET pending = 0 WHERE route = ?", route);
+    }
+    this.notifyBatchWaiters(row.name);
+  }
+
+  private readCopy(id: string): copy.Item {
+    const row = this.sql.exec<{ item: string }>("SELECT item FROM copy_items WHERE id = ?", id).toArray()[0];
+    if (!row) throw new HttpError(404, `no copy ${id}`);
+    return JSON.parse(row.item);
+  }
+
+  private notifyCopyWaiters(id: string) {
+    for (const waiter of this.copyWaiters.get(id) ?? []) {
+      clearTimeout(waiter.timer);
+      waiter.resolve();
+    }
+    this.copyWaiters.delete(id);
+  }
+
+  private writeCopy(item: copy.Item) {
+    item.updated = new Date(Math.max(Date.now(), Date.parse(item.updated) + 1)).toISOString();
+    for (const message of item.outbox) message.reviewId ??= randomHex(16);
+    const due = copy.draftDue(item, YAYNAY_IDLE_MS);
+    const data = JSON.stringify(item);
+    // Keep headroom under Durable Object SQLite's 2 MB row limit, including auto-sent drafts.
+    const preview = due === null ? item : structuredClone(item);
+    if (due !== null) copy.takeDraft(preview);
+    const bytes = new TextEncoder();
+    if (bytes.encode(data).length > 1_800_000 || (due !== null && bytes.encode(JSON.stringify(preview)).length > 1_799_900)) {
+      throw new HttpError(413, "copy history is too large, start a new item");
+    }
+    if (preview.thread && preview.outbox.some(m => m.text.length > 128000)) throw new HttpError(413, "send a smaller round of markup");
+    this.sql.exec("INSERT OR REPLACE INTO copy_items (id, created, overview, due, item) VALUES (?, ?, ?, ?, ?)",
+      item.id, item.created, JSON.stringify(copy.overview(item)), due, data);
+    if (item.thread) this.sql.exec("UPDATE review_routes SET pending = ? WHERE route = ?", item.outbox.length ? 1 : 0, item.thread);
+    if (due !== null) this.scheduleNextAlarm();
+    this.notifyCopyWaiters(item.id);
+  }
+
+  private copyView(item: copy.Item) {
+    const due = copy.draftDue(item, YAYNAY_IDLE_MS);
+    const draft = { held: !!item.draft?.held, due: due === null ? undefined : new Date(due).toISOString() };
+    const pending = item.outbox[0];
+    const agent = pending ? { state: item.thread ? "sending" : "saved", kind: pending.kind }
+      : item.delivered ? { state: "delivered", ...item.delivered } : null;
+    return { ...copy.view(item), status: { draft, agent }, idleSeconds: YAYNAY_IDLE_MS / 1000 };
+  }
+
+  private notifyRevision(item: copy.Item) {
+    const rev = item.revisions.at(-1)!;
+    this.ctx.waitUntil(this.pushNotification({
+      title: "Copy", body: `${rev.n === 1 ? "New copy" : "Revision " + rev.n} · ${item.title}`,
+      server: this.serverUrl(), path: `/copy?item=${item.id}`, copy: item.id,
+    }));
+  }
+
+  private async handleCopy(req: Request, url: URL, caller: CallerCtx, parts: string[]) {
+    const [resource, name, action, file] = parts;
+    const method = req.method;
+    const agent = !caller.person;
+    if (resource !== "items" || parts.length > 4) throw new HttpError(404, "not found");
+    if (!name && method === "GET") {
+      return jsonResponse(this.sql.exec<{ overview: string }>("SELECT overview FROM copy_items ORDER BY created DESC")
+        .toArray().map(row => JSON.parse(row.overview)));
+    }
+    if (!name && method === "POST") {
+      if (!agent) throw new HttpError(403, "only agents create copy");
+      const body = await req.json<Record<string, unknown>>();
+      const item = copy.newItem(body);
+      if (this.sql.exec("SELECT 1 FROM copy_items WHERE id = ?", item.id).toArray().length) throw new HttpError(409, "copy already exists");
+      for (const media of item.media) {
+        if (!this.sql.exec("SELECT 1 FROM copy_media WHERE batch = ? AND file = ?", item.id, media).toArray().length) {
+          throw new HttpError(400, "upload the media to this item first");
+        }
+      }
+      this.ctx.storage.transactionSync(() => {
+        if (routeLabel(body.thread)) item.thread = this.newRoute(caller.id, "copy", item.id);
+        this.writeCopy(item);
+      });
+      this.notifyRevision(item);
+      return jsonResponse({ ...this.copyView(item), route: item.thread }, 201);
+    }
+    const id = copy.checkId(name);
+    if (action === "media") return this.reviewMedia(req, caller, "copy", id, file);
+    if (file) throw new HttpError(404, "not found");
+    if (!action && method === "GET") {
+      const wait = Math.min(55, Math.max(0, Number(url.searchParams.get("wait")) || 0));
+      const end = Date.now() + wait * 1000;
+      let item = this.readCopy(id);
+      while (Date.now() < end && (agent ? !item.outbox.length : item.updated === url.searchParams.get("since"))) {
+        await this.waitOn(this.copyWaiters, id, end - Date.now());
+        item = this.readCopy(id);
+      }
+      if (agent && url.searchParams.has("wait") && item.outbox.length) {
+        const sent = item.outbox;
+        const message = sent.map(m => m.text).join("\n\n---\n\n");
+        if (!item.thread && copy.markDelivered(item, sent)) this.writeCopy(item);
+        return jsonResponse({ ...this.copyView(item), read: true, message });
+      }
+      return jsonResponse(this.copyView(item));
+    }
+    if (!action && method === "DELETE") {
+      if (!agent) throw new HttpError(403, "only agents remove copy");
+      this.readCopy(id);
+      const files = this.sql.exec<{ file: string }>("SELECT file FROM copy_media WHERE batch = ?", id).toArray();
+      this.sql.exec("DELETE FROM copy_items WHERE id = ?", id);
+      this.sql.exec("DELETE FROM copy_media WHERE batch = ?", id);
+      this.sql.exec("DELETE FROM review_routes WHERE kind = 'copy' AND name = ?", id);
+      this.notifyCopyWaiters(id);
+      if (files.length) await this.env.BLOBS.delete(files.map(f => `ws/${caller.workspaceId}/copy/${id}/${f.file}`));
+      return jsonResponse({ removed: id });
+    }
+    if (agent !== (action === "revisions")) throw new HttpError(403, "agents revise, reviewers mark up and approve");
+    const body = ["draft", "revisions", "restore", "seen"].includes(action) ? await req.json<Record<string, unknown>>() : {};
+    const item = this.readCopy(id);
+    switch (method + " " + action) {
+      case "POST revisions": copy.revise(item, body); break;
+      case "PUT draft": copy.saveDraft(item, body); break;
+      case "POST send":
+        if (item.round || item.approved) throw new HttpError(409, "this copy is locked");
+        copy.takeDraft(item);
+        break;
+      case "DELETE round": copy.takeBack(item); break;
+      case "POST restore": copy.restore(item, body.revision); break;
+      case "POST approve": copy.approve(item); break;
+      case "DELETE approve":
+        if (item.thread && item.approved) item.withdrawnApproval = item.outbox.find(m => m.kind === "approved")?.reviewId;
+        copy.reopen(item);
+        break;
+      case "POST seen": copy.markSeen(item, body.revision); break;
+      default: throw new HttpError(404, "not found");
+    }
+    this.writeCopy(item);
+    if (action === "revisions") this.notifyRevision(item);
+    return jsonResponse(this.copyView(item));
+  }
+
   // --- Yay/Nay -------------------------------------------------------------
 
   private loadBatch(batch: string): { batch: string; created: string; updated: string; sent?: string; cards: Card[] } | null {
@@ -1365,7 +1660,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     if (resource === "cards" && !batchName && method === "POST") {
       if (!agent) throw new HttpError(403, "only agents (Slipway tokens) push cards");
       const body = (await req.json()) as { thread?: unknown; cards?: unknown };
-      const defaultThread = typeof body.thread === "string" && body.thread.trim() ? body.thread.trim().slice(0, 150) : undefined;
+      const defaultThread = routeLabel(body.thread);
       if (!Array.isArray(body.cards) || !body.cards.length || body.cards.length > 100) {
         throw new HttpError(400, 'expected {"cards": [...]} with 1-100 cards');
       }
@@ -1377,7 +1672,9 @@ export class WorkspaceDO extends DurableObject<Env> {
         }
       });
       const nowIso = new Date().toISOString();
-      for (const batch of new Set(checked.map((c) => c.batch))) {
+      // Validate every batch before issuing routes. A partial push would strand the
+      // first batch without the route ids the CLI needs to collect its reviews.
+      const batches = [...new Set(checked.map((c) => c.batch))].map(batch => {
         const added = checked.filter((c) => c.batch === batch).map((c) => c.card);
         for (const file of added.flatMap((c) => [...c.media, ...(c.options ?? []).flatMap((o) => o.media ?? [])])) {
           const hit = this.sql.exec("SELECT 1 FROM yaynay_media WHERE batch = ? AND file = ?", batch, file).toArray();
@@ -1387,6 +1684,9 @@ export class WorkspaceDO extends DurableObject<Env> {
         const fresh = !prev || prev.cards.every((c) => c.verdict);
         const baseSeq = prev ? prev.cards.length : 0;
         if (baseSeq + added.length > 200) throw new HttpError(409, "a batch holds at most 200 cards");
+        return { batch, added, fresh, baseSeq };
+      });
+      for (const { batch, added, fresh, baseSeq } of batches) {
         this.sql.exec(
           `INSERT INTO yaynay_batches (batch, created_at, updated_at, sent_at, finished_at, media_purged)
            VALUES (?, ?, ?, NULL, NULL, 0)
@@ -1395,7 +1695,13 @@ export class WorkspaceDO extends DurableObject<Env> {
           nowIso,
           nowIso,
         );
+        // Each submission gets new server-generated routes, even when a label is reused.
+        const routes = new Map<string, string>();
         added.forEach((card, idx) => {
+          if (card.thread) {
+            if (!routes.has(card.thread)) routes.set(card.thread, this.newRoute(caller.id, "batch", batch));
+            card.thread = routes.get(card.thread);
+          }
           this.sql.exec(
             "INSERT INTO yaynay_cards (batch, id, seq, card_json, verdict_json) VALUES (?, ?, ?, ?, NULL)",
             batch,
@@ -1424,7 +1730,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       }
       return jsonResponse(
         {
-          cards: checked.map(({ batch, card }) => ({ batch, id: card.id, ref: card.ref })),
+          cards: checked.map(({ batch, card }) => ({ batch, id: card.id, ref: card.ref, route: card.thread })),
           deck: `${this.serverUrl()}/yaynay`,
         },
         201,
@@ -1457,21 +1763,19 @@ export class WorkspaceDO extends DurableObject<Env> {
         b = this.loadBatch(batchName);
       }
       if (!b) throw new HttpError(404, `no batch ${batchName}`);
-      if (agent && batchReady(b)) {
+      const overview = batchOverview(b);
+      if (agent && url.searchParams.has("wait") && overview.ready) {
         const nowIso = new Date().toISOString();
         for (const c of b.cards) {
+          // Legacy batches may have a plain thread but no connector route.
+          if (c.thread && this.sql.exec("SELECT 1 FROM review_routes WHERE route = ?", c.thread).toArray().length) continue;
           if (c.verdict && !c.verdict.flushed) {
             c.verdict.flushed = nowIso;
-            this.sql.exec(
-              "UPDATE yaynay_cards SET verdict_json = ? WHERE batch = ? AND id = ?",
-              JSON.stringify(c.verdict),
-              batchName,
-              c.id,
-            );
+            this.saveVerdict(batchName, c);
           }
         }
       }
-      return jsonResponse({ ...batchOverview(b), list: b.cards, summary: renderSummary(b, b.cards) });
+      return jsonResponse({ ...overview, list: b.cards, summary: renderSummary(b, b.cards) });
     }
 
     if (!action && method === "DELETE") {
@@ -1482,48 +1786,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       return jsonResponse({ removed: batchName });
     }
 
-    if (action === "media" && !id && method === "POST") {
-      if (!agent) throw new HttpError(403, "only agents upload media");
-      const bytes = new Uint8Array(await req.arrayBuffer());
-      const ext = sniffMedia(bytes);
-      if (!ext) throw new HttpError(415, "media are JPEG, PNG, GIF or WebP images, or MP4/MOV videos");
-      if (isVideo(`x.${ext}`)) {
-        if (bytes.length > MAX_VIDEO_BYTES) throw new HttpError(413, "video is larger than 50 MB");
-        const seconds = mp4SecondsFromBuffer(bytes);
-        if (seconds === null) throw new HttpError(415, "could not read the video's length; send an MP4 or MOV");
-        if (seconds > MAX_VIDEO_SECONDS) throw new HttpError(413, `the video is ${Math.round(seconds)} s; keep it to ${MAX_VIDEO_SECONDS} s`);
-      } else if (bytes.length > MAX_IMAGE_BYTES) {
-        throw new HttpError(413, "images are at most 20 MB");
-      }
-      const hash = (await sha256Hex(bytes)).slice(0, 16);
-      const file = `${hash}.${ext}`;
-      const contentType = MEDIA_TYPES[`.${ext}`] ?? "application/octet-stream";
-      await this.env.BLOBS.put(this.yaynayMediaKey(caller.workspaceId, batchName, file), bytes, {
-        httpMetadata: { contentType },
-      });
-      this.sql.exec(
-        "INSERT OR REPLACE INTO yaynay_media (batch, file, content_type, size) VALUES (?, ?, ?, ?)",
-        batchName,
-        file,
-        contentType,
-        bytes.length,
-      );
-      return jsonResponse({ file }, 201);
-    }
-
-    if (action === "media" && id && !sub && (method === "GET" || method === "HEAD")) {
-      if (!MEDIA_RE.test(id)) throw new HttpError(404, `no media ${id}`);
-      const obj = await this.env.BLOBS.get(this.yaynayMediaKey(caller.workspaceId, batchName, id));
-      if (!obj) throw new HttpError(404, `no media ${id} in batch ${batchName}`);
-      const ext = id.slice(id.lastIndexOf("."));
-      const headers = new Headers({
-        "content-type": MEDIA_TYPES[ext] ?? "application/octet-stream",
-        "cache-control": "private, max-age=86400",
-        "content-length": String(obj.size),
-        "accept-ranges": "bytes",
-      });
-      return new Response(method === "HEAD" ? null : obj.body, { headers });
-    }
+    if (action === "media" && !sub) return this.reviewMedia(req, caller, "yaynay", batchName, id);
 
     if (action === "send" && !id && method === "POST") {
       const b = this.loadBatch(batchName);
@@ -1537,12 +1800,13 @@ export class WorkspaceDO extends DurableObject<Env> {
 
     if (action === "cards" && id && sub === "verdict" && (method === "PUT" || method === "DELETE")) {
       if (!CARD_RE.test(id)) throw new HttpError(404, `no card ${id}`);
+      if (agent) throw new HttpError(403, "only signed-in reviewers can answer cards");
+      const v = method === "PUT" ? await req.json<Record<string, unknown>>() : {};
       const b = this.loadBatch(batchName);
       const card = b?.cards.find((c) => c.id === id);
       if (!b || !card) throw new HttpError(404, `no card ${id} in batch ${batchName}`);
       const nowIso = new Date().toISOString();
       if (method === "PUT") {
-        const v = (await req.json()) as Record<string, unknown>;
         const verdict = v.verdict as Verdict["verdict"];
         if (!VERDICTS.includes(verdict)) throw new HttpError(400, `verdict is one of ${VERDICTS.join(", ")}`);
         const choice = verdict === "choice" ? cleanText(v.choice, 20) : undefined;
@@ -1553,12 +1817,7 @@ export class WorkspaceDO extends DurableObject<Env> {
         if (verdict === "reply" && !note) throw new HttpError(400, "note is required for reply");
         const reason = cleanText(v.reason, 40);
         card.verdict = { verdict, choice, reason, note, at: nowIso, by: caller.person ?? caller.name };
-        this.sql.exec(
-          "UPDATE yaynay_cards SET verdict_json = ? WHERE batch = ? AND id = ?",
-          JSON.stringify(card.verdict),
-          batchName,
-          id,
-        );
+        this.saveVerdict(batchName, card);
       } else {
         card.verdict = undefined;
         this.sql.exec("UPDATE yaynay_cards SET verdict_json = NULL WHERE batch = ? AND id = ?", batchName, id);
@@ -1570,6 +1829,7 @@ export class WorkspaceDO extends DurableObject<Env> {
         done ? Date.now() : null,
         batchName,
       );
+      if (card.thread) this.sql.exec("UPDATE review_routes SET pending = 1 WHERE route = ?", card.thread);
       if (done) this.scheduleNextAlarm();
       this.notifyBatchWaiters(batchName);
       return jsonResponse({ card, ...batchOverview(b) });
@@ -1580,6 +1840,14 @@ export class WorkspaceDO extends DurableObject<Env> {
 }
 
 // --- Validation & formatting helpers ---------------------------------------
+
+function routeLabel(value: unknown): string | undefined {
+  if (value == null || value === "") return;
+  if (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,159}$/.test(value)) {
+    throw new HttpError(400, "invalid thread");
+  }
+  return value;
+}
 
 function cleanText(v: unknown, max: number): string | undefined {
   if (typeof v !== "string") return undefined;
@@ -1736,7 +2004,7 @@ function cleanCard(given: unknown, defaultThread?: string): { batch: string; car
       path: appPath,
       options,
       reasons,
-      thread: cleanText(c.thread, 150) ?? defaultThread,
+      thread: routeLabel(c.thread) ?? defaultThread,
       created: new Date().toISOString(),
     },
   };
