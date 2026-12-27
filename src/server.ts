@@ -312,7 +312,7 @@ function withLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
 function run(
   cmd: string,
   args: string[],
-  opts: { cwd: string; input?: NodeJS.ReadableStream; timeoutMs?: number; env?: Record<string, string> },
+  opts: { cwd: string; input?: NodeJS.ReadableStream; timeoutMs?: number; env?: Record<string, string>; failOn?: RegExp },
 ) {
   return new Promise<void>((resolve, reject) => {
     // Own process group, so a timeout also kills children (npm scripts) that hold the output pipes.
@@ -324,7 +324,12 @@ function run(
     });
     let output = "";
     let inputError: Error | undefined;
-    const keep = (d: Buffer) => (output = (output + d).slice(-8000));
+    let failure: string | undefined; // what `failOn` found, whatever the exit code
+    const keep = (d: Buffer) => {
+      output += d;
+      failure ??= opts.failOn?.exec(output)?.[0];
+      output = output.slice(-8000);
+    };
     child.stdout!.on("data", keep);
     child.stderr!.on("data", keep);
     const timer =
@@ -355,8 +360,8 @@ function run(
     child.on("close", (code) => {
       if (timer) clearTimeout(timer);
       if (inputError instanceof HttpError) return reject(inputError);
-      if (code === 0 && !inputError) return resolve();
-      const reason = code === 0 || code === null ? `failed: ${inputError?.message}` : `failed (${code})`;
+      if (code === 0 && !inputError && !failure) return resolve();
+      const reason = code === 0 || code === null ? `failed: ${inputError?.message ?? failure}` : `failed (${code})`;
       reject(new Error(`${cmd} ${args.join(" ")} ${reason}:\n${output.slice(-4000)}`));
     });
   });
@@ -625,7 +630,13 @@ async function spawnApp(name: string, manifest: Manifest, cwd: string): Promise<
     rm(pidFile, { force: true }).catch(() => {});
   });
   child.on("close", () => log.end()); // after "exit": output may still be on its way
-  if (child.pid) writeFileSync(pidFile, `${child.pid} ${processStart(child.pid)}\n`);
+  // Only a server that is killed outright needs the file (reapOrphans), so an app runs without one too: throwing here
+  // would leave its process, and the failure of `ready` that nobody handles would end the server.
+  try {
+    if (child.pid) writeFileSync(pidFile, `${child.pid} ${processStart(child.pid)}\n`);
+  } catch (err) {
+    console.error(`${name}: running without a pid file:`, (err as Error).message);
+  }
   return entry;
 }
 
@@ -792,14 +803,16 @@ async function deployLocked(name: string, req: http.IncomingMessage, caller: Cal
       const { dependencies = {} } = JSON.parse(await readFile(pkg, "utf8"));
       if (Object.keys(dependencies).length) {
         const lock = existsSync(path.join(releaseDir, "package-lock.json"));
-        const npm = sandbox(`npm-${name}`, ["npm", lock ? "ci" : "install", "--omit=dev", "--no-audit", "--no-fund"], {
+        const npm = sandbox(`npm-${name}`, ["npm", lock ? "ci" : "install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=warn"], {
           cwd: releaseDir,
           env: appEnv({}),
           writable: [releaseDir],
           maxSeconds: config.npmTimeoutMs / 1000,
           unixSockets: true, // npm's own child processes talk over unix sockets
         });
-        await run(npm.cmd, npm.args, { cwd: releaseDir, env: npm.env, timeoutMs: config.npmTimeoutMs });
+        // npm only warns (hence the log level) when it can't write a package's files, and leaves them cut short.
+        const failOn = /TAR_ENTRY_ERROR (ENOSPC|EDQUOT|EIO)\b.*/;
+        await run(npm.cmd, npm.args, { cwd: releaseDir, env: npm.env, timeoutMs: config.npmTimeoutMs, failOn });
       }
     }
     if (!(await readManifest(releaseDir)).start) {
