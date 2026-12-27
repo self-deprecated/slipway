@@ -44,6 +44,20 @@ final class ReviewFlowTests: XCTestCase {
         snap("0c-paired")
     }
 
+    func testInboxWhileAnotherServerIsUnreachable() throws {
+        guard let stalled = ProcessInfo.processInfo.environment["SLIPWAY_STALLED_SERVER"] else {
+            throw XCTSkip("needs SLIPWAY_STALLED_SERVER")
+        }
+        app.launchArguments = ["-uiTestReset", "-uiTestToken", token, "-uiTestServer", server, "-uiTestSecondServer", stalled]
+        app.launch()
+        let ferry = preview("island-ferry")
+        XCTAssertTrue(ferry.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Loading 127.0.0.1…"].exists, "the healthy server appears while the other is still loading")
+        let warning = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Check Tailscale'")).firstMatch
+        XCTAssertTrue(warning.waitForExistence(timeout: 15))
+        XCTAssertTrue(ferry.exists, "a timeout leaves the healthy server's inbox visible")
+    }
+
     func testReviewLoop() throws {
         app.launchArguments = ["-uiTestReset", "-uiTestToken", token, "-uiTestServer", server]
         app.launch()

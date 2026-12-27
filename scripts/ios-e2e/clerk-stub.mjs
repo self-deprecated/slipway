@@ -15,7 +15,9 @@ const input = `${enc({ alg: "RS256", kid: "e2e", typ: "JWT" })}.${enc({ sub: "us
 writeFileSync(process.env.TOKEN_FILE, `${input}.${sign("RSA-SHA256", Buffer.from(input), privateKey).toString("base64url")}`);
 
 http
-  .createServer((_req, res) => {
+  .createServer((req, res) => {
+    // Stand in for a paired server that accepts the connection but never answers.
+    if (req.url === "/api/inbox") return;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ keys: [jwk] }));
   })

@@ -184,7 +184,7 @@ struct Backend {
     let token: @MainActor @Sendable () async throws -> String
 
     func inbox() async throws -> [InboxEntry] {
-        try await request(url("api/inbox"))
+        try await request(url("api/inbox"), timeout: 10)
     }
 
     /// Becomes an owner of this server with a code from `slipway pair`.
@@ -300,12 +300,12 @@ struct Backend {
 
     func fetch(_ url: URL) async throws -> Data { try await data(URLRequest(url: url)) }
 
-    private func request<T: Decodable>(_ url: URL, method: String = "GET") async throws -> T {
-        try await request(url, method: method, body: nil as String?)
+    private func request<T: Decodable>(_ url: URL, method: String = "GET", timeout: TimeInterval = 60) async throws -> T {
+        try await request(url, method: method, body: nil as String?, timeout: timeout)
     }
 
-    private func request<T: Decodable, B: Encodable>(_ url: URL, method: String, body: B?) async throws -> T {
-        var req = URLRequest(url: url)
+    private func request<T: Decodable, B: Encodable>(_ url: URL, method: String, body: B?, timeout: TimeInterval = 60) async throws -> T {
+        var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -324,7 +324,6 @@ struct Backend {
 
     private func data(_ request: URLRequest) async throws -> Data {
         var req = request
-        req.timeoutInterval = 60
         let path = req.url?.path() ?? "?"
         await Trace.shared.add("\(path): getting token")
         let token: String
@@ -391,8 +390,11 @@ final class AppModel {
     private(set) var servers: [Server] = []
     /// Every server's apps, newest deploy first.
     var inbox: [InboxEntry] = []
-    var loaded = false
-    var error: String?
+    private(set) var pendingInboxServers: [Server] = []
+    private var inboxErrors: [String: String] = [:]
+    var error: String? {
+        inboxErrors.isEmpty ? nil : inboxErrors.values.sorted().joined(separator: "\n")
+    }
     /// Something to tell you once: a pairing that worked or didn't.
     var notice: String?
     /// The navigation stack: a push's tap replaces it with that app's review screen.
@@ -524,7 +526,10 @@ final class AppModel {
         let generation = refreshes
         let backends = servers.compactMap { server in backend(server.url).map { (server, $0) } }
         Trace.shared.add("refresh \(generation): \(backends.count) of \(servers.count) servers, signed in \(isSignedIn)")
-        let results = await withTaskGroup(of: (Server, Result<[InboxEntry], Error>).self) { group in
+        pendingInboxServers = backends.map { $0.0 }
+        inboxErrors = [:]
+        var offline = Set<String>()
+        await withTaskGroup(of: (Server, Result<[InboxEntry], Error>).self) { group in
             for (server, backend) in backends {
                 group.addTask {
                     // Bound first: `return (server, .success(try await backend.inbox()))` came back empty in Release builds.
@@ -534,43 +539,51 @@ final class AppModel {
                     } catch { return (server, .failure(error)) }
                 }
             }
-            return await group.reduce(into: []) { $0.append($1) }
-        }
-        var failures: [String] = []
-        var merged: [InboxEntry] = []
-        let time = Date.now.formatted(date: .omitted, time: .standard)
-        for (server, result) in results {
-            switch result {
-            case let .success(entries):
-                lastChecked[server.url] = "\(entries.count) apps, \(time) (refresh \(generation) of \(refreshes))"
-                merged += entries.map { var e = $0; e.server = server.url; return e }
-            case let .failure(error):
-                lastChecked[server.url] = "\(error.localizedDescription), \(time)"
-                failures.append(servers.count > 1 ? "\(server.host): \(error.localizedDescription)" : error.localizedDescription)
-                merged += inbox.filter { $0.server == server.url }
+            for await (server, result) in group {
+                guard generation == refreshes else {
+                    group.cancelAll()
+                    return
+                }
+                guard servers.contains(where: { $0.url == server.url }) else { continue }
+                pendingInboxServers.removeAll { $0.url == server.url }
+                let time = Date.now.formatted(date: .omitted, time: .standard)
+                switch result {
+                case let .success(entries):
+                    lastChecked[server.url] = "\(entries.count) apps, \(time)"
+                    // Replace only this server's rows. Other servers can still be loading or offline.
+                    let others = inbox.filter { $0.server != server.url }
+                    let received = entries.map { var e = $0; e.server = server.url; return e }
+                    inbox = (others + received).sorted { $0.updated > $1.updated }
+                case let .failure(error):
+                    lastChecked[server.url] = "\(error.localizedDescription), \(time)"
+                    var message = error.localizedDescription
+                    if let network = error as? URLError,
+                       [.timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet, .dnsLookupFailed].contains(network.code) {
+                        offline.insert(server.url)
+                        if server.isCloud != true {
+                            message += " Check Tailscale and pull down to retry."
+                        }
+                    }
+                    inboxErrors[server.url] = "\(server.label): \(message)"
+                }
             }
         }
-        // A refresh that started before a pairing (or another refresh) mustn't put back an older inbox.
-        guard generation == refreshes else {
-            Trace.shared.add("refresh \(generation) dropped: \(refreshes) is newer")
-            return
-        }
-        Trace.shared.add("refresh \(generation): showing \(merged.count)")
+        guard generation == refreshes else { return }
+        Trace.shared.add("refresh \(generation): showing \(inbox.count)")
         if backends.isEmpty { lastChecked["none"] = "no server to ask (\(servers.count) saved, signed in: \(isSignedIn))" }
-        inbox = merged.sorted { $0.updated > $1.updated }
-        error = failures.isEmpty ? nil : failures.sorted().joined(separator: "\n")
-        loaded = true
-        async let copy: Void = refreshCopy()
-        await countWaitingCards()
+        // Don't wait through a second timeout for the same unreachable server. The badge needs all servers.
+        let unavailable = offline
+        async let copy: Void = refreshCopy(skipping: unavailable)
+        if unavailable.isEmpty { await countWaitingCards() }
         await copy
     }
 
     /// Every server's copy, side by side. A server that can't answer (or has no Copy) keeps what it had.
-    func refreshCopy() async {
+    func refreshCopy(skipping offline: Set<String> = []) async {
         let backends = servers.compactMap { server in backend(server.url).map { (server.url, $0) } }
         let results = await withTaskGroup(of: (String, [CopyOverview]?).self) { group in
             for (server, backend) in backends {
-                group.addTask { (server, try? await backend.copyItems()) }
+                group.addTask { (server, offline.contains(server) ? nil : try? await backend.copyItems()) }
             }
             return await group.reduce(into: []) { $0.append($1) }
         }
@@ -667,7 +680,10 @@ final class AppModel {
         if old != nil, old != accountId {
             servers = []
             inbox = []
-            loaded = false
+            refreshes += 1
+            pendingInboxServers = []
+            inboxErrors = [:]
+            lastChecked = [:]
             path = []
             copyItems = []
             copyPath = []
@@ -677,6 +693,7 @@ final class AppModel {
         }
         guard let account = accountId else { return }
         if case .clerk = signIn { loadServers(for: account) }
+        pendingInboxServers = servers
         Task {
             if case .clerk = signIn { try? await Billing.logIn(account) } // the paywall tries again before selling
             await checkMembership()
@@ -846,6 +863,8 @@ final class AppModel {
         if let pushId = PushStore.pushId { try? await backend(server.url)?.removeDevice(pushId: pushId) }
         PushStore.forget(server.url)
         servers.removeAll { $0.url == server.url }
+        pendingInboxServers.removeAll { $0.url == server.url }
+        inboxErrors[server.url] = nil
         inbox.removeAll { $0.server == server.url }
         path.removeAll { $0.server == server.url }
         copyItems.removeAll { $0.server == server.url }

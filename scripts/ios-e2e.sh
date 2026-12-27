@@ -124,7 +124,7 @@ xcodebuild_run() {
   local name=$1
   shift
   local status=0
-  (cd "$project_dir" && TEST_RUNNER_SLIPWAY_SERVER="$server" TEST_RUNNER_SLIPWAY_TOKEN="$token" \
+  (cd "$project_dir" && TEST_RUNNER_SLIPWAY_SERVER="$server" TEST_RUNNER_SLIPWAY_STALLED_SERVER="http://127.0.0.1:$clerk_port" TEST_RUNNER_SLIPWAY_TOKEN="$token" \
     TEST_RUNNER_SLIPWAY_PAIR_CODE="$code2" TEST_RUNNER_SLIPWAY_PUSH_KEY="$push_key" \
     TEST_RUNNER_SLIPWAY_PUSH_SEALED="$push_sealed" xcodebuild "$@" \
     -project Slipway.xcodeproj -scheme Slipway -configuration "$configuration" -destination "id=$udid" \

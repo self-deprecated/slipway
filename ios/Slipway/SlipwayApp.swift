@@ -34,6 +34,9 @@ struct SlipwayApp: App {
                     model.notice = PushStore.open(sealed).map { "\($0.title): \($0.body)" } ?? "Couldn't open the notification."
                 }
             }
+            if let second = value("-uiTestSecondServer").flatMap(Server.normalized) {
+                model.add(Server(url: second))
+            }
             return model
         }
         let key = Bundle.main.object(forInfoDictionaryKey: "ClerkPublishableKey") as? String ?? ""
@@ -203,18 +206,8 @@ private struct RegularRootView: View {
                 }
 
                 Section("Previews") {
-                    if let error = model.error {
-                        Label(error, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.red)
-                            .font(.footnote)
-                    }
-                    if !model.servers.isEmpty && !model.loaded {
-                        HStack {
-                            Spacer()
-                            ProgressView()
-                            Spacer()
-                        }
-                    } else if !model.servers.isEmpty && model.loaded && model.inbox.isEmpty && model.error == nil {
+                    InboxStatus()
+                    if !model.servers.isEmpty && model.pendingInboxServers.isEmpty && model.inbox.isEmpty && model.error == nil {
                         Text("What your agents deploy shows up here.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -304,7 +297,7 @@ private struct WorkspaceOverview: View {
                             .buttonStyle(.plain)
                         }
                     }
-                } else if model.loaded {
+                } else if model.pendingInboxServers.isEmpty && model.error == nil {
                     ContentUnavailableView("Ready for your first preview", systemImage: "tray",
                                            description: Text("Ask your agent to run `slipway deploy` in your project."))
                 }

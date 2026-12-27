@@ -30,17 +30,15 @@ struct InboxView: View {
 
     var body: some View {
         List {
-            if !model.servers.isEmpty && model.loaded {
+            if !model.servers.isEmpty {
                 HarborHeader(subtitle: model.inboxSummary)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
-            if let error = model.error {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(Harbor.coral).font(.footnote)
-                    .listRowBackground(Color.clear)
-            }
+            InboxStatus()
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
             if !model.inbox.isEmpty {
                 filterBar
                     .listRowInsets(EdgeInsets(top: 8, leading: 21, bottom: 4, trailing: 18))
@@ -81,7 +79,7 @@ struct InboxView: View {
                     }
                     .contextMenu { InboxRowMenu(entry: entry) }
                 }
-            } else if model.loaded && !model.servers.isEmpty && model.error == nil {
+            } else if model.pendingInboxServers.isEmpty && !model.servers.isEmpty && model.error == nil {
                 ContentUnavailableView("Ready for your first preview", systemImage: "tray",
                                        description: Text("Ask your agent to run `slipway deploy` in your project. The preview will appear here."))
                     .listRowSeparator(.hidden)
@@ -94,8 +92,6 @@ struct InboxView: View {
         .overlay {
             if model.servers.isEmpty {
                 NoServersView(addingServer: $addingServer)
-            } else if !model.loaded {
-                ProgressView().allowsHitTesting(false)
             }
         }
         .sheet(isPresented: $addingServer) { AddServerView() }
@@ -151,6 +147,27 @@ extension AppModel {
         case 0: inbox.isEmpty ? "Your preview inbox" : "All previews seen"
         case 1: "1 new preview"
         case let n: "\(n) new previews"
+        }
+    }
+}
+
+/// What's wrong or still loading. Shared by the phone inbox and the iPad sidebar.
+struct InboxStatus: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let error = model.error {
+            Label(error, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(Harbor.coral)
+                .font(.footnote)
+        }
+        if !model.pendingInboxServers.isEmpty {
+            HStack {
+                ProgressView()
+                Text("Loading \(model.pendingInboxServers.map(\.label).joined(separator: ", "))…")
+                    .font(.footnote)
+                    .foregroundStyle(Harbor.muted)
+            }
         }
     }
 }
