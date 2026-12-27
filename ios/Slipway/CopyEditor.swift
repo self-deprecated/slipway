@@ -1,5 +1,5 @@
-import SwiftUI
-import UIKit
+import Foundation
+import Observation
 
 /// One piece of copy as you mark it up: the server's item, your draft on it (kept here and saved as you go, as the
 /// /copy page does), and the revision arriving. Markup goes to the agent once you pause for the server's idle time or
@@ -18,6 +18,10 @@ final class CopyEditor {
     private(set) var comments: [CopyComment] = []
     private(set) var notes: [CopyNote] = []
     private(set) var held = false
+    /// A note on the whole post, being written.
+    var newNote = ""
+    /// Why something you wrote is in the notes now.
+    private(set) var kept: String?
 
     /// The revision showing, when it isn't the newest.
     var viewing: Int?
@@ -31,6 +35,11 @@ final class CopyEditor {
     @ObservationIgnored private var playTask: Task<Void, Never>?
     @ObservationIgnored private var dirty = false
     @ObservationIgnored private var saving = false
+    /// The draft as the server last had it from here: what differs from it isn't saved yet.
+    @ObservationIgnored private var synced: Draft?
+    /// How often the text was started over, and where the last time took the places in it (for the caret).
+    @ObservationIgnored private(set) var restarts = 0
+    @ObservationIgnored private(set) var carried: CopyCarry?
     @ObservationIgnored private var played: Set<Int> = []
     @ObservationIgnored private var changeCache: (key: String, value: [CopyChange])?
 
@@ -73,8 +82,9 @@ final class CopyEditor {
             error = "This server isn't connected any more."
             return
         }
+        let asked = item?.updated
         do {
-            receive(try await backend.copyItem(route.id), fresh: true)
+            receive(try await backend.copyItem(route.id), asked: asked, startOver: true)
             error = nil
         } catch {
             fail(error)
@@ -90,7 +100,7 @@ final class CopyEditor {
             }
             do {
                 let fresh = try await backend.copyItem(route.id, since: since)
-                if !Task.isCancelled { receive(fresh) }
+                if !Task.isCancelled { receive(fresh, asked: since) }
             } catch {
                 if Task.isCancelled { return }
                 if (error as? BackendError)?.status == 404 { gone = true; return }
@@ -99,22 +109,42 @@ final class CopyEditor {
         }
     }
 
-    private func receive(_ fresh: CopyItem, fresh start: Bool = false) {
+    /// `asked`: the item's `updated` when this reply was asked for. Replies can come out of order: one that's no newer
+    /// than what came since has nothing to tell.
+    private func receive(_ fresh: CopyItem, asked: String?, startOver: Bool = false) {
+        if let now = item?.updated, now != asked, fresh.updated <= now { return }
         let before = item
         item = fresh
-        if start || before?.shape != fresh.shape { hydrate() }
+        var typingOn = false
+        if startOver || before?.shape != fresh.shape { typingOn = hydrate() }
         let last = fresh.latest
         guard last.n > fresh.seen else { return }
-        if last.byAgent, last.n > 1, !played.contains(last.n) {
+        if typingOn {
+            // What was being typed is on the new text: playing it in would take the keyboard away.
+            played.insert(last.n)
+            Task { await seen(last.n) }
+        } else if last.byAgent, last.n > 1, !played.contains(last.n) {
             play(last.n, markSeen: true)
         } else if !playing {
             Task { await seen(last.n) }
         }
     }
 
-    /// The draft as the server has it, or a clean one on the newest revision.
-    private func hydrate() {
-        guard let item else { return }
+    private struct Draft: Equatable {
+        var text: String
+        var chips: [CopyChip]
+        var comments: [CopyComment]
+        var notes: [CopyNote]
+        var held: Bool
+    }
+
+    private var draft: Draft { Draft(text: text, chips: chips, comments: comments, notes: notes, held: held) }
+
+    /// The draft as the server has it, or a clean one on the newest revision, with what wasn't saved yet put on it.
+    /// True when that was an edit being typed, and typing can go on.
+    private func hydrate() -> Bool {
+        guard let item else { return false }
+        let mine = draft, was = synced
         saveTask?.cancel()
         dirty = false
         if let d = item.draft, d.base == item.latest.n {
@@ -131,7 +161,119 @@ final class CopyEditor {
             held = false
         }
         viewing = nil
+        synced = draft
+        restarts += 1
+        carried = was.map { CopyCarry(from: $0.text, mine: mine.text, to: text) }
+        let placed = was.map { keepUnsaved(mine, was: $0) } ?? false
         if !canEdit { editing = false }
+        return editing && placed
+    }
+
+    /// Puts on the text just loaded what `mine` (the draft as it was) had and the server hadn't got yet, as the /copy
+    /// page does. An edit goes back in where the words around it are still there. One to words that changed too, or to
+    /// a text that's locked now, is kept as a note, so the agent's words are never overwritten unseen and nothing you
+    /// wrote is gone. True when edits went back in and none was left over.
+    private func keepUnsaved(_ mine: Draft, was: Draft) -> Bool {
+        guard mine != was, let item, let carried else { return false }
+        let locked = item.round != nil || item.approved != nil
+        var said: [String] = []
+        func say(_ s: String) {
+            var rest = s
+            while rest.count > 1000 { // a note takes 2,000 UTF-16 units
+                said.append(String(rest.prefix(1000)))
+                rest = String(rest.dropFirst(1000))
+            }
+            said.append(rest)
+        }
+        for edit in locked ? carried.put + carried.left : carried.left {
+            let del = edit.del.trimmingCharacters(in: .whitespacesAndNewlines), ins = edit.ins.trimmingCharacters(in: .whitespacesAndNewlines)
+            if del.isEmpty, ins.isEmpty { continue }
+            say(ins.isEmpty ? "Cut “\(del)”" : del.isEmpty ? "Add “\(ins)”" : "“\(del)” → “\(ins)”")
+        }
+        let placed = locked ? [] : carried.put
+        for edit in placed.reversed() { replace(at: edit.at, length: edit.del.utf16Count, with: edit.ins) }
+
+        let marks = { (d: Draft) in d.chips.map { ($0.id, $0.text) } + d.comments.map { ($0.id, $0.text) } + d.notes.map { ($0.id, $0.text) } }
+        let had = Dictionary(marks(was), uniquingKeysWith: { a, _ in a })
+        let sent = Set((item.round.map { $0.chips.map(\.id) + $0.comments.map(\.id) + $0.notes.map(\.id) }) ?? [])
+        // A mark sent meanwhile is the agent's; what was still being changed in it is a new one.
+        let id = { (old: String) in sent.contains(old) ? Self.newId(String(old.prefix(1))) : old }
+        var marked = false
+        for chip in mine.chips where had[chip.id] != chip.text {
+            marked = true
+            if item.approved != nil {
+                say(chip.text)
+            } else if let i = chips.firstIndex(where: { $0.id == chip.id }) {
+                chips[i].text = chip.text
+            } else if !locked, let at = carried.move(chip.at) {
+                chips.append(CopyChip(id: chip.id, at: min(max(at, 0), text.utf16Count), text: chip.text))
+            } else {
+                let before = mine.text.utf16Slice(chip.at - 60, chip.at).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                say(before.isEmpty ? "At the start: \(chip.text)" : "After “\(before)”: \(chip.text)")
+            }
+        }
+        chips.sort { $0.at < $1.at }
+        for comment in mine.comments where had[comment.id] != comment.text {
+            marked = true
+            if item.approved != nil {
+                say(comment.text)
+            } else if let i = comments.firstIndex(where: { $0.id == comment.id }) {
+                comments[i].text = comment.text
+            } else {
+                var c = comment
+                c.id = id(comment.id)
+                let near = carried.move(comment.start) ?? comment.start
+                if comment.lost != true, let at = nearest(comment.quote, to: near) {
+                    c.start = at
+                    c.end = at + comment.quote.utf16Count
+                } else {
+                    c.start = 0
+                    c.end = 0
+                    c.lost = true
+                }
+                comments.append(c)
+            }
+        }
+        for note in mine.notes where had[note.id] != note.text {
+            marked = true
+            if item.approved != nil {
+                say(note.text)
+            } else if let i = notes.firstIndex(where: { $0.id == note.id }) {
+                notes[i].text = note.text
+            } else {
+                notes.append(CopyNote(id: id(note.id), text: note.text))
+            }
+        }
+        guard marked || !placed.isEmpty || !said.isEmpty else { return false }
+        if item.approved != nil { // takes no markup, so it waits in the field for one
+            keepForNote(said.joined(separator: " · "), because: "Approved while you were writing. What wasn't saved is here, should you reopen it.")
+            return false
+        }
+        notes += said.map { CopyNote(id: Self.newId("n"), text: $0) }
+        if !said.isEmpty { kept = "The text changed as you wrote. What doesn't fit it any more is kept as a note." }
+        held = held || mine.held
+        touch()
+        return !placed.isEmpty && carried.left.isEmpty
+    }
+
+    /// The place `words` are at, the nearest one to `near`.
+    private func nearest(_ words: String, to near: Int) -> Int? {
+        guard !words.isEmpty else { return nil }
+        let ns = text as NSString
+        var best: Int?, from = 0
+        while from < ns.length {
+            let hit = ns.range(of: words, options: .literal, range: NSRange(location: from, length: ns.length - from))
+            if hit.location == NSNotFound { break }
+            if best.map({ abs(hit.location - near) < abs($0 - near) }) ?? true { best = hit.location }
+            from = hit.location + 1
+        }
+        return best
+    }
+
+    /// Something written that has no place in the text any more: it goes in the note being written.
+    func keepForNote(_ words: String, because reason: String) {
+        newNote = [newNote.trimmingCharacters(in: .whitespacesAndNewlines), words].filter { !$0.isEmpty }.joined(separator: " · ")
+        kept = reason
     }
 
     private func fail(_ error: Error) {
@@ -169,8 +311,9 @@ final class CopyEditor {
     }
 
     private func seen(_ n: Int) async {
+        let asked = item?.updated
         guard let backend, let fresh = try? await backend.copyAction(route.id, "seen", revision: n) else { return }
-        item = fresh
+        receive(fresh, asked: asked)
     }
 
     // MARK: Your draft
@@ -240,6 +383,7 @@ final class CopyEditor {
     func addNote(_ body: String) {
         let body = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canMark, !body.isEmpty else { return }
+        kept = nil
         notes.append(CopyNote(id: Self.newId("n"), text: body))
         touch()
     }
@@ -257,6 +401,7 @@ final class CopyEditor {
 
     func remove(_ id: String) {
         guard canMark else { return }
+        kept = nil
         comments.removeAll { $0.id == id }
         if canEdit { chips.removeAll { $0.id == id } }
         notes.removeAll { $0.id == id }
@@ -282,7 +427,8 @@ final class CopyEditor {
         saveTask = Task {
             if !now { try? await Task.sleep(for: .milliseconds(400)) }
             guard !Task.isCancelled else { return }
-            await save()
+            // Its own task: the next change cancels the pause, never a save on its way.
+            await Task { await save() }.value
         }
     }
 
@@ -297,18 +443,20 @@ final class CopyEditor {
         saving = true
         defer { saving = false }
         dirty = false
-        let body = CopyDraftBody(base: latest.n, text: text, chips: chips, comments: comments, notes: notes, held: held)
+        let sent = draft, asked = item?.updated, start = restarts
+        let body = CopyDraftBody(base: latest.n, text: sent.text, chips: sent.chips, comments: sent.comments, notes: sent.notes, held: sent.held)
         do {
             let fresh = try await backend.saveCopyDraft(route.id, body)
             error = nil
-            let before = item
-            item = fresh
-            if before?.shape != fresh.shape { hydrate() }
+            if start == restarts { synced = sent }
+            receive(fresh, asked: asked)
         } catch {
+            // The text was started over meanwhile, with what wasn't saved on it: that's saved in its turn.
+            guard start == restarts else { return }
             self.error = error.localizedDescription
-            // Someone else moved it on (a revision, the web page): start again from what the server has. Otherwise
-            // it's still to be saved.
-            if (error as? BackendError)?.status == 409 { await load() } else { dirty = true }
+            dirty = true
+            // Someone else moved it on (a revision, the web page): start again from what the server has.
+            if (error as? BackendError)?.status == 409 { await load() }
         }
     }
 
@@ -330,11 +478,11 @@ final class CopyEditor {
         guard let backend else { return }
         await flush()
         guard !dirty else { return } // the draft didn't save (why is in `error`): acting now would lose it
+        let asked = item?.updated
         do {
             let fresh = try await fn(backend)
             error = nil
-            item = fresh
-            hydrate()
+            receive(fresh, asked: asked, startOver: true)
         } catch {
             self.error = error.localizedDescription
             await load()

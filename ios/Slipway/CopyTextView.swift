@@ -211,6 +211,9 @@ struct CopyTextView: UIViewRepresentable {
     let render: CopyRender
     let editing: Bool
     let editText: String
+    /// Where the places in the text went the last time it was started over, and how often it was.
+    let carried: CopyCarry?
+    let restarts: Int
     let highlights: [Range<Int>]
     let selectable: Bool
     let canComment: Bool
@@ -242,8 +245,13 @@ struct CopyTextView: UIViewRepresentable {
         coordinator.parent = self
         if editing {
             if !view.isEditable || view.text != editText {
+                let caret = view.isEditable ? view.selectedRange.location : nil
                 view.attributedText = CopyRender.plain(editText, highlights: highlights)
                 coordinator.highlights = highlights
+                if let caret { // a revision arrived as you typed: the caret stays with the words around it
+                    let at = coordinator.restarts == restarts ? caret : carried?.move(caret) ?? caret
+                    view.selectedRange = NSRange(location: min(max(at, 0), view.textStorage.length), length: 0)
+                }
             } else if coordinator.highlights != highlights, view.markedTextRange == nil {
                 // Marks only: restyle in place, so the caret stays where it is.
                 let storage = view.textStorage
@@ -253,6 +261,7 @@ struct CopyTextView: UIViewRepresentable {
                 storage.endEditing()
                 coordinator.highlights = highlights
             }
+            coordinator.restarts = restarts
             coordinator.map = []
             view.typingAttributes = CopyRender.base
             if !view.isEditable {
@@ -261,6 +270,7 @@ struct CopyTextView: UIViewRepresentable {
                 view.becomeFirstResponder()
             }
         } else {
+            coordinator.restarts = restarts
             if view.isEditable {
                 view.isEditable = false
                 view.resignFirstResponder()
@@ -282,6 +292,8 @@ struct CopyTextView: UIViewRepresentable {
         /// The render's map; empty while editing, when what's shown is the text itself.
         var map: [Int] = []
         var highlights: [Range<Int>] = []
+        /// The text it shows is from this start.
+        var restarts = 0
 
         /// The text's offsets under a range of what's shown, if it covers any text.
         private func textRange(_ range: NSRange) -> Range<Int>? {

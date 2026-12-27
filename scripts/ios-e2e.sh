@@ -3,12 +3,13 @@
 # Havn examples in examples/havn/ deployed to it, the app paired with it, and ReviewFlowTests driving the app on a
 # fresh Simulator. Then the agent's side: `slipway feedback --wait` must get the note with its element and screenshot.
 # PushTests: a notification sealed as a server seals it for the relay must open with the key the app holds.
-# CopyTests: a comment and a note on a post reach the agent waiting in `slipway copy wait`, and its revision plays in.
+# CopyTests: a comment and a note on a post reach the agent waiting in `slipway copy wait`, and its revision plays in;
+# typing goes on through one.
 #
 # Runs from the repository root where XcodeGen has generated ios/Slipway.xcodeproj (eve: `eve submit exec --
 # scripts/ios-e2e.sh`). Screenshots go to $EVE_ARTIFACTS/screenshots, the log to $EVE_ARTIFACTS/e2e.log.
 # It builds Release, as TestFlight does (a Release-only fault once emptied the inbox); `scripts/ios-e2e.sh Debug` for
-# Debug. Pass `ipad` (or a Simulator device type name) as the second argument or via SLIPWAY_SIMULATOR for an iPad run.
+# Debug, `copy` for only the copy editor's logic (scripts/ios-e2e/copy-editor.swift). Pass `ipad` (or a Simulator device type name) as the second argument or via SLIPWAY_SIMULATOR for an iPad run.
 set -euo pipefail
 
 configuration=${1:-Release}
@@ -70,29 +71,17 @@ done
 export SLIPWAY_TOKEN=$(cat "$SLIPWAY_HOME/token") # the agent's; the CLI looks it up itself only for 127.0.0.1
 token=$(cat "$tmp/session-token")
 
-# Cards are shown oldest first. The video playback test precedes the poster comparison.
-slipway yaynay push --batch e2e-video --channel Havn --question "Does this clip land?" --video scripts/ios-e2e/clip.mp4
-echo "e2e: deploying Havn and preparing its poster and copy reviews"
-bash scripts/ios-e2e/seed.sh
-(node src/cli.ts copy wait night-sailings --timeout 15m > "$tmp/copy-round.txt" &&
-  node src/cli.ts copy revise night-sailings --file examples/havn/revised.md \
-    --summary "Lead with the sunset and the new time" --reasons examples/havn/reasons.json) > "$artifacts/copy-agent.log" 2>&1 &
-copy_agent=$!
-pids+=($copy_agent)
-
 echo "e2e: pairing the test account"
 code=$(slipway pair --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).code))')
 curl -fsS "$SLIPWAY_URL/api/pair" -H "authorization: Bearer $token" -H "content-type: application/json" \
   -d "{\"code\": \"$code\", \"name\": \"UI test\"}"
 echo
 
-# ReviewFlowTests.testPairingByHand pairs again in the app, with a code of its own.
-code2=$(slipway pair --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).code))')
-
-# The agent waits for the reviewer's updates while the test makes them.
-node src/cli.ts feedback island-ferry --wait --timeout 15m --json --images "$tmp/shots" > "$tmp/feedback.json" &
-feedback=$!
-pids+=($feedback)
+echo "e2e: the copy editor, with replies crossing"
+node scripts/ios-e2e/carry-cases.mjs > "$tmp/carry-cases.json"
+xcrun swiftc -swift-version 5 -parse-as-library -o "$tmp/copy-editor" ios/Slipway/Copy{Model,Carry,Editor}.swift scripts/ios-e2e/copy-editor.swift
+OWNER_TOKEN=$token CARRY_CASES="$tmp/carry-cases.json" "$tmp/copy-editor"
+[ "$configuration" = copy ] && { echo "e2e: only the copy editor was asked for"; exit 0; }
 
 case "$simulator_choice" in
   iphone|iPhone)
@@ -124,7 +113,7 @@ xcodebuild_run() {
   local name=$1
   shift
   local status=0
-  (cd "$project_dir" && TEST_RUNNER_SLIPWAY_SERVER="$server" TEST_RUNNER_SLIPWAY_STALLED_SERVER="http://127.0.0.1:$clerk_port" TEST_RUNNER_SLIPWAY_TOKEN="$token" \
+  (cd "$project_dir" && TEST_RUNNER_SLIPWAY_SERVER="$server" TEST_RUNNER_SLIPWAY_STALLED_SERVER="http://127.0.0.1:$clerk_port" TEST_RUNNER_SLIPWAY_TOKEN="$token" TEST_RUNNER_SLIPWAY_AGENT_TOKEN="$SLIPWAY_TOKEN" \
     TEST_RUNNER_SLIPWAY_PAIR_CODE="$code2" TEST_RUNNER_SLIPWAY_PUSH_KEY="$push_key" \
     TEST_RUNNER_SLIPWAY_PUSH_SEALED="$push_sealed" xcodebuild "$@" \
     -project Slipway.xcodeproj -scheme Slipway -configuration "$configuration" -destination "id=$udid" \
@@ -149,6 +138,33 @@ xcodebuild_run() {
   fi
 }
 
+# Built before anything that runs out (a pairing code lasts 10 minutes, the agents wait 15): on a busy Mac the build
+# alone can take that long.
+code2="" push_key="" push_sealed=""
+echo "e2e: building"
+xcodebuild_run build build-for-testing
+
+# Cards are shown oldest first. The video playback test precedes the poster comparison.
+slipway yaynay push --batch e2e-video --channel Havn --question "Does this clip land?" --video scripts/ios-e2e/clip.mp4
+echo "e2e: deploying Havn and preparing its poster and copy reviews"
+bash scripts/ios-e2e/seed.sh
+(node src/cli.ts copy wait night-sailings --timeout 15m > "$tmp/copy-round.txt" &&
+  node src/cli.ts copy revise night-sailings --file examples/havn/revised.md \
+    --summary "Lead with the sunset and the new time" --reasons examples/havn/reasons.json) > "$artifacts/copy-agent.log" 2>&1 &
+copy_agent=$!
+pids+=($copy_agent)
+
+echo "The ferry leaves from pier three." > "$tmp/pier.md"
+slipway copy new pier-notice --file "$tmp/pier.md" --title "Pier notice"
+
+# ReviewFlowTests.testPairingByHand pairs again in the app, with a code of its own.
+code2=$(slipway pair --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).code))')
+
+# The agent waits for the reviewer's updates while the test makes them.
+node src/cli.ts feedback island-ferry --wait --timeout 15m --json --images "$tmp/shots" > "$tmp/feedback.json" &
+feedback=$!
+pids+=($feedback)
+
 # The notification a server would send for the ferry preview, sealed as src/push.ts does: AES-256-GCM,
 # base64(nonce || ciphertext || tag), under a key the app is given with -uiTestPushKey.
 push_key=$(node -e 'console.log(require("crypto").randomBytes(32).toString("base64"))')
@@ -160,7 +176,7 @@ push_sealed=$(node -e '
   console.log(Buffer.concat([nonce, cipher.update(JSON.stringify(message)), cipher.final(), cipher.getAuthTag()]).toString("base64"));
 ' "$push_key" "$server")
 
-xcodebuild_run review test
+xcodebuild_run review test-without-building
 
 echo "e2e: the agent's side"
 if ! wait "$feedback"; then

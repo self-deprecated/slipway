@@ -117,6 +117,7 @@ final class ReviewFlowTests: XCTestCase {
         app.navigationBars["Note"].buttons["Cancel"].tap()
         let save = page.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Save changes'")).firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 5), "the link didn't navigate")
+        if save.frame.maxY > app.buttons["markup"].frame.minY { page.swipeUp() } // under the toolbar on smaller phones
         save.tap()
         XCTAssertTrue(app.staticTexts["#save"].waitForExistence(timeout: 10))
         XCTAssertFalse(page.staticTexts["Preferences saved"].exists, "the page's own handler never ran")

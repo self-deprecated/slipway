@@ -47,21 +47,21 @@ final class CopyTests: XCTestCase {
         XCTAssertFalse(app.buttons["Too salesy"].exists, "quick replies go once something's typed, so a tap can't replace it")
         XCTAssertTrue(text.isHittable, "the comment is written in the bar: the text stays in view")
         snap("copy-2b-commenting")
-        app.buttons["copySaveMark"].tap()
+        tapOnceStill(app.buttons["copySaveMark"])
 
         // A note on the whole post.
         let note = app.descendants(matching: .any)["copyNoteField"].firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 5))
         note.tap()
         note.typeText("Lead with the sunset")
-        app.buttons["Add"].tap()
+        tapOnceStill(app.buttons["Add"])
         XCTAssertTrue(waitFor(status, prefix: ["Sends in", "2 drafts"]), status.label)
         let keyboardGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
         XCTAssertEqual(XCTWaiter.wait(for: [keyboardGone], timeout: 5), .completed, "the keyboard goes once the note is added")
         snap("copy-3-drafted")
 
         // Sent now, the agent picks it up and its revision plays in.
-        app.buttons["Send now"].tap()
+        tapOnceStill(app.buttons["Send now"])
         XCTAssertTrue(waitFor(status, prefix: ["Agent is revising", "Sending", "Waiting for the agent", "Revision 2"]), status.label)
         snap("copy-4-sent")
         XCTAssertTrue(waitFor(status, prefix: ["Revision 2"], timeout: 30), "the agent's revision arrives: \(status.label)")
@@ -88,6 +88,47 @@ final class CopyTests: XCTestCase {
         XCTAssertTrue(reason.waitForNonExistence(timeout: 5))
     }
 
+    /// The agent revises the post while a sentence is being typed into it: every key lands, where it was meant to.
+    func testTypingThroughARevision() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let server = env["SLIPWAY_SERVER"], let agent = env["SLIPWAY_AGENT_TOKEN"] else { throw XCTSkip("needs SLIPWAY_AGENT_TOKEN") }
+        app.launch()
+        openCopy()
+        let row = app.descendants(matching: .any)["copyRow-pier-notice"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        let text = app.textViews["copyText"]
+        XCTAssertTrue(text.waitForExistence(timeout: 15))
+        app.buttons["copyEdit"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        // The caret goes to the end of the last line, whichever way the text was entered.
+        text.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.98)).tap()
+
+        // Once typing is under way. The server refuses a revision while saved edits wait, so it only gets in between saves.
+        let revised = expectation(description: "the agent's revision got in")
+        var request = URLRequest(url: URL(string: "\(server)/api/copy/items/pier-notice/revisions")!)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(agent)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["text": "The new ferry leaves from pier three."])
+        func revise(_ tries: Int) {
+            URLSession.shared.dataTask(with: request) { _, response, _ in
+                if (response as? HTTPURLResponse)?.statusCode == 200 { return revised.fulfill() }
+                if tries > 0 { DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { revise(tries - 1) } }
+            }.resume()
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) { revise(100) }
+        let sentence = " Dogs and bikes ride free all summer and so do children who bring a drawing of the harbor or a seashell to the captain"
+        text.typeText(sentence)
+        wait(for: [revised], timeout: 10)
+        let both = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "The new ferry leaves from pier three." + sentence), object: text)
+        XCTAssertEqual(XCTWaiter.wait(for: [both], timeout: 5), .completed, "the text: \(text.value ?? "")")
+        text.typeText("!") // without tapping it again: it still has the caret
+        let more = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value ENDSWITH 'captain!'"), object: text)
+        XCTAssertEqual(XCTWaiter.wait(for: [more], timeout: 5), .completed, "typing goes on: \(text.value ?? "")")
+        snap("copy-9-typed-through")
+    }
+
     private func openCopy() {
         let tab = app.tabBars.buttons["Copy"]
         if tab.waitForExistence(timeout: 3) {
@@ -97,6 +138,18 @@ final class CopyTests: XCTestCase {
         // iPad: the post is in the sidebar's Copy section.
         let showSidebar = app.buttons["Show Sidebar"]
         if showSidebar.exists && showSidebar.isHittable { showSidebar.tap() }
+    }
+
+    /// The iPad Simulator hides its keyboard while a test types and brings it back after, which moves what's above it.
+    private func tapOnceStill(_ element: XCUIElement) {
+        var last = CGRect.null
+        for _ in 0 ..< 20 {
+            let frame = element.frame
+            if frame == last, element.isHittable { break }
+            last = frame
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        element.tap()
     }
 
     private func waitFor(_ element: XCUIElement, prefix: [String], timeout: TimeInterval = 10) -> Bool {

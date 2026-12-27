@@ -118,15 +118,14 @@ struct CopyItemView: View {
     @State private var editor: CopyEditor
     @State private var composing: CopyComposing?
     @State private var comment = ""
+    /// What the comment said when it was opened.
+    @State private var opened = ""
     @FocusState private var commentFocused: Bool
-    @State private var newNote = ""
     @FocusState private var noteFocused: Bool
-    /// A comment cut short by a revision arriving, now in the note field.
-    @State private var kept = false
 
     private var writing: Bool {
-        if let composing, case .change = composing { return !newNote.isEmpty }
-        return composing != nil || !newNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let composing, case .change = composing { return !editor.newNote.isEmpty }
+        return composing != nil || !editor.newNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     init(route: CopyRoute, backend: Backend?) {
@@ -192,10 +191,7 @@ struct CopyItemView: View {
         // as a note on the whole post.
         .onChange(of: editor.item?.shape) {
             let typed = comment.trimmingCharacters(in: .whitespacesAndNewlines)
-            if composing != nil, !typed.isEmpty, newNote.isEmpty, editor.canMark {
-                newNote = typed
-                kept = true
-            }
+            if !typed.isEmpty, typed != opened { editor.keepForNote(typed, because: "The text changed under your comment, so it's here instead.") }
             composing = nil
             comment = ""
         }
@@ -255,6 +251,8 @@ struct CopyItemView: View {
             render: render(item),
             editing: editor.editing,
             editText: editor.text,
+            carried: editor.carried,
+            restarts: editor.restarts,
             highlights: editor.comments.filter { $0.lost != true }.map { $0.start ..< $0.end } + pendingWords,
             selectable: !editor.playing,
             canComment: editor.canMark,
@@ -296,23 +294,23 @@ struct CopyItemView: View {
             ForEach(editor.lostComments) { comment in
                 markRow(icon: "text.bubble", text: "On “\(comment.quote)” (an earlier revision): \(comment.text)", id: comment.id)
             }
+            if let kept = editor.kept {
+                Text(kept).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("copyKept")
+            }
             if editor.canMark {
-                if kept {
-                    Text("The text changed under your comment, so it's here instead.").font(.caption).foregroundStyle(.secondary)
-                }
                 HStack {
-                    TextField("Suggest a change to the post", text: $newNote, axis: .vertical)
+                    TextField("Suggest a change to the post", text: $editor.newNote, axis: .vertical)
                         .focused($noteFocused)
                         .submitLabel(.done)
                         .onSubmit(addNote)
                         .accessibilityIdentifier("copyNoteField")
                     Button("Add", action: addNote)
-                        .disabled(newNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(editor.newNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 .paper(radius: 15)
-                if newNote.isEmpty { quickNotes }
+                if editor.newNote.isEmpty { quickNotes }
             }
         }
     }
@@ -492,11 +490,10 @@ struct CopyItemView: View {
     }
 
     private func addNote() {
-        guard !newNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !editor.newNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         mark {
-            editor.addNote(newNote)
-            newNote = ""
-            kept = false
+            editor.addNote(editor.newNote)
+            editor.newNote = ""
             noteFocused = false
         }
     }
@@ -521,6 +518,7 @@ struct CopyItemView: View {
         } else {
             comment = ""
         }
+        opened = comment
         if case .change = what { commentFocused = false } else { commentFocused = true }
     }
 
