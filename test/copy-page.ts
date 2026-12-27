@@ -159,6 +159,23 @@ class Range {
     n.splitText(at);
     n.parentNode!.put(n.parentNode!.childNodes.indexOf(n) + 1, [node]);
   }
+  // Within one element, or from text to text.
+  deleteContents() {
+    const [from, a] = this.start, [to, b] = this.end;
+    if (from === to && from instanceof Text) return void (from.data = from.data.slice(0, a) + from.data.slice(b));
+    let on = false;
+    const walk = (e: Elem) => {
+      for (const n of [...e.childNodes]) {
+        if (n instanceof Elem) walk(n);
+        else if (n === from) (on = true), (n.data = n.data.slice(0, a));
+        else if (n === to) (on = false), (n.data = n.data.slice(b));
+        else if (on) n.data = "";
+      }
+    };
+    let root = from.parentNode!;
+    while (!root.contains(to)) root = root.parentNode!;
+    walk(root);
+  }
   cloneContents() {
     const [end, at] = this.end;
     let over = false;

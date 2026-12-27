@@ -93,21 +93,110 @@ test("two tabs on one item: neither's text is replaced under it, and what happen
   await agrees(b, "tabs", "a save after all that");
 });
 
-test("a revision that arrives while the owner types isn't written over", async () => {
+const notesOf = (p: Page): string[] => JSON.parse(p.run("JSON.stringify(collect().notes.map((n) => n.text))"));
+/** Changes made on the page while none of its saves arrive. */
+async function unsaved(p: Page, code: string) {
+  p.fate = (r) => (isSave(r) ? "offline" : undefined);
+  await p.run(`held = true; ${code}; touch(); save()`);
+  assert.equal(p.run("dirty"), true);
+}
+const saves = async (p: Page, id: string, what: string) => {
+  p.fate = () => undefined;
+  await p.run("playing && playing(); save()");
+  await agrees(p, id, what);
+};
+
+test("what's typed as a revision arrives goes on the new text, which isn't written over", async () => {
   await create("typing");
   const p = await open("typing");
   p.fate = (r) => (isPoll(r) ? "offline" : undefined); // so the page hears of it from the refused save
   await p.run("pollToken++"); // the poll already waiting ends unheard
-  await revise("typing", "Brand new.");
-  await p.type(" typed on revision 1");
-  assert.match(p.toast(), /revision 2 is the newest now/);
-  p.fate = () => undefined;
+  await revise("typing", "One two 3 four.\n\nFive six seven eight.");
+  await p.type(" Nine ten.");
+  assert.equal(p.text(), "One two 3 four.\n\nFive six seven eight. Nine ten.");
+  assert.match(p.toast(), /your changes are on the new one/);
   void p.run("follow()");
-  await agrees(p, "typing", "the page shows the revision, not the text typed on the old one");
-  assert.equal((await item("typing")).draft, undefined);
+  await saves(p, "typing", "saved on the new text");
+  const v = await item("typing");
+  assert.deepEqual([v.draft.text, v.draft.base, v.draft.held, v.revisions.length], [p.text(), 2, true, 2]);
+});
+
+test("an edit to words the agent changed too is kept as a note, not put over them", async () => {
+  await create("clash");
+  const p = await open("clash");
+  await unsaved(p, 'replaceRange(ed, 4, 7, "TWO"); replaceRange(ed, 30, 35, "7")');
+  await revise("clash", TEXT.replace("two", "2"));
+  await until(() => p.run("latest().n") === 2, "the revision");
+  assert.equal(p.text(), "One 2 three four.\n\nFive six 7 eight.");
+  assert.deepEqual(notesOf(p), ["“two” → “TWO”"]);
+  assert.match(p.toast(), /kept as a note/);
+  await saves(p, "clash", "both are saved");
+});
+
+test("markup made while the agent revises is there after its revision, saved or not", async () => {
+  await create("round");
+  const p = await open("round");
+  await p.note("shorter");
+  await p.act("send");
+  await p.note("saved");
+  await unsaved(p, `addNote("unsaved"); for (const [i, at, end, text] of [["c1", 8, 13, "three?"], ["c2", 0, 3, "One?"]]) { wrapRange(ed, at, end, markOf(i, "draft")); notes.set(i, { kind: "comment", text, state: "draft" }); }`);
+  await revise("round", "Well, two three four.\n\nFive.");
+  await until(() => p.run("latest().n") === 2, "the revision");
+  assert.deepEqual(notesOf(p), ["saved", "unsaved"]);
+  assert.deepEqual(JSON.parse(p.run("JSON.stringify(collect().comments)")), [
+    { id: "c1", start: 10, end: 15, text: "three?" },
+    { id: "c2", lost: true, quote: "One", text: "One?" },
+  ]);
+  await saves(p, "round", "all saved");
+  assert.deepEqual((await item("round")).draft.notes.map((n: Data) => n.text), ["saved", "unsaved"]);
+});
+
+test("unsaved edits when the round goes from elsewhere wait as notes, as the text is locked", async () => {
+  await create("sent");
+  const p = await open("sent");
+  await p.note("shorter");
+  await unsaved(p, `ed.append(" Nine."); placeChip(makeChip("i1", "a name", "draft"), 3); notes.set("i1", { kind: "chip", text: "a name", state: "draft" })`);
+  await call("POST", "items/sent/send");
+  await until(() => p.run("!!item.round"), "the round");
+  assert.equal(p.text(), TEXT);
+  assert.deepEqual(notesOf(p), ["Add “Nine.”", "After “One”: a name"]);
+  await saves(p, "sent", "saved for the next round");
+});
+
+test("an unsaved instruction keeps its place in the new text, or says where it was", async () => {
+  await create("chips");
+  const p = await open("chips");
+  const chip = (id: string, at: number) => `placeChip(makeChip("${id}", "${id}!", "draft"), ${at}); notes.set("${id}", { kind: "chip", text: "${id}!", state: "draft" })`;
+  await unsaved(p, `${chip("b", 28)}; ${chip("a", 5)}`);
+  await revise("chips", TEXT.replace("One two", "Two"));
+  await until(() => p.run("latest().n") === 2, "the revision");
+  assert.deepEqual(JSON.parse(p.run("JSON.stringify(collect().chips)")), [{ id: "b", at: 24, text: "b!" }]);
+  assert.deepEqual(notesOf(p), ["After “One t”: a!"]);
+  await saves(p, "chips", "saved");
+});
+
+test("an approval from elsewhere leaves unsaved work in the note box", async () => {
+  await create("approved");
+  const p = await open("approved");
+  await unsaved(p, 'ed.append(" Nine."); addNote("warmer")');
+  await call("POST", "items/approved/approve");
+  await until(() => p.run("!!item.approved"), "approved");
+  assert.equal(p.text(), TEXT);
+  assert.equal(p.run('$("#wholein").value'), "Add “Nine.” · warmer");
+  assert.equal(p.run("dirty"), false);
+});
+
+test("going back to a revision drops unsaved edits, as it asked, and keeps notes", async () => {
+  await create("back");
+  const p = await open("back");
+  await revise("back", "Brand new.");
+  await until(() => p.run("latest().n") === 2, "the revision");
   await p.run("playing && playing()");
-  await p.type(" More.");
-  assert.equal((await item("typing")).draft.text, "Brand new. More.");
+  await unsaved(p, 'ed.append(" Dropped."); addNote("kept")');
+  await p.run("restore(1)");
+  assert.equal(p.text(), TEXT);
+  assert.deepEqual(notesOf(p), ["kept"]);
+  await saves(p, "back", "saved");
 });
 
 test("a save whose reply is lost is saved again, to the same end", async () => {

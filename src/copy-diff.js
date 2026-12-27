@@ -103,3 +103,58 @@ export function edits(a, b) {
   }
   return out;
 }
+
+/** Carries the changes from `base` to `mine` over to `next`, which was made from `base` too: `put` are those to make in
+ * `next` (`at` is where, before any of them is made), `left` those that `next` changed the same words of. `move`
+ * takes a place in `mine` to its place in `next` once `put` are made, or null when what was there is gone.
+ * @param {string} base @param {string} mine @param {string} next */
+export function carry(base, mine, next) {
+  /** @param {string} b */
+  const spans = (b) => {
+    let from = 0;
+    let at = 0;
+    const out = [];
+    for (const s of diff(base, b)) {
+      const [del, ins] = s.t === "eq" ? [s.s, s.s] : [s.del, s.ins];
+      if (s.t === "chg") out.push({ from, to: from + del.length, at, del, ins, grows: ins.length - del.length });
+      from += del.length;
+      at += ins.length;
+    }
+    return out;
+  };
+  const theirs = spans(next);
+  /** @param {number} p a place in `base` */
+  const toNext = (p) => {
+    let shift = 0;
+    for (const t of theirs) {
+      if (t.from < p && p < t.to) return null;
+      if (t.from < p) shift += t.grows;
+    }
+    return p + shift;
+  };
+  const changes = spans(mine).map((m) => {
+    const near = theirs.filter((t) => m.from <= t.to && t.from <= m.to);
+    const same = near.length === 1 && near[0].from === m.from && near[0].to === m.to && near[0].ins === m.ins;
+    return { ...m, same, fits: !near.length };
+  });
+  return {
+    put: changes.filter((m) => m.fits).map((m) => ({ at: /** @type {number} */ (toNext(m.from)), del: m.del, ins: m.ins })),
+    left: changes.filter((m) => !m.fits && !m.same).map(({ at, del, ins }) => ({ at, del, ins })),
+    /** @param {number} at @returns {number | null} */
+    move(at) {
+      let p = at; // in `base`
+      let shift = 0;
+      for (const m of changes) {
+        if (at < m.at) break;
+        if (at <= m.at + m.ins.length) {
+          const start = m.fits || m.same ? toNext(m.from) : null;
+          return start === null ? null : start + shift + at - m.at;
+        }
+        p -= m.grows;
+        if (m.fits) shift += m.grows;
+      }
+      const there = toNext(p);
+      return there === null ? null : there + shift;
+    },
+  };
+}
