@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import http from "node:http";
 import { after, before, beforeEach, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { transactionSync } from "./transaction.ts";
 
 // Newer than this package's Node types.
 const { registerHooks } = (process as any).getBuiltinModule("node:module");
@@ -78,7 +79,7 @@ beforeEach(async () => {
     const rows = db.prepare(sql).all(...args);
     return { toArray: () => rows, one: () => rows[0] };
   };
-  const ctx = { storage: { sql: { exec }, setAlarm: async () => {} }, waitUntil: () => {}, getWebSockets: () => [] };
+  const ctx = { storage: { sql: { exec }, transactionSync: transactionSync(db), setAlarm: async () => {} }, waitUntil: () => {}, getWebSockets: () => [] };
   workspace = new WorkspaceDO(ctx, { API_DOMAIN: "api.test", PREVIEW_DOMAIN: "slipway.link", BLOBS: { put: async () => {} } });
   waits = 0;
   ids = (await agent("POST", "cards", { cards: [1, 2, 3].map((n) => ({ batch: "b", question: `${n}?` })) })).cards.map((c: any) => c.id);

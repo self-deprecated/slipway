@@ -202,6 +202,7 @@ struct YayNayView: View {
     @State private var inspectedWebCard: YayNayCard?
     @State private var showingHistory = false
     @State private var verdictTick = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     struct Answer: Hashable {
         let card: YayNayCard
@@ -215,19 +216,20 @@ struct YayNayView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let splitCard = isRegular && geo.size.width >= 820 && (cards.first?.media.isEmpty == false)
-            let stageWidth: CGFloat = isRegular ? (splitCard || cards.first?.isRichCompare == true ? 960 : 620) : .infinity
-            let mediaHeight: CGFloat = isRegular ? min(max(geo.size.height * 0.48, 340), 540) : 340
-            let cardMaxHeight: CGFloat? = isRegular ? min(max(geo.size.height - 175, 420), splitCard ? 620 : 740) : nil
+            let splitCard = isRegular && geo.size.width >= 820 && geo.size.width > geo.size.height && cards.first?.media.isEmpty == false
+            let stageWidth: CGFloat = isRegular && (splitCard || cards.first?.isRichCompare == true) ? 960 : 620
+            // Reserve room for the question, delivery status and vote buttons in a compact deck.
+            let mediaHeight = isRegular
+                ? min(splitCard ? 570 : 780, geo.size.height * 0.62)
+                : min(460, max(220, geo.size.height - (deliveryStatus == nil ? 390 : 424)))
 
-            VStack(spacing: isRegular ? 12 : 8) {
+            VStack(spacing: isRegular ? 16 : 10) {
                 deliveryRow
-                if let error {
+                if let error, !cards.isEmpty {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.footnote)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Harbor.coral)
                 }
-                if isRegular { Spacer(minLength: 0) }
                 if let card = cards.first {
                     let canSwipe = card.options == nil && card.media.count <= 1
                     CardView(
@@ -248,39 +250,42 @@ struct YayNayView: View {
                         onVerdictFromZoom: { verdict in
                             Task { await answer(verdict, for: card) }
                         },
-                        reply: {
-                            replyTarget = ReplyTarget(card: card, choice: nil)
-                        },
-                        unclear: {
-                            Task { await answer(YayNayVerdict(verdict: "unclear"), for: card) }
-                        }
+                        remaining: cards.count
                     )
                     .id(card.key)
-                    .frame(maxHeight: cardMaxHeight ?? .infinity)
+                    .frame(maxHeight: splitCard ? 620 : nil)
                     .offset(x: canSwipe ? drag : 0)
-                    .rotationEffect(.degrees(canSwipe ? Double(drag) / (isRegular ? 36 : 28) : 0))
+                    .rotationEffect(.degrees(canSwipe && !reduceMotion ? Double(drag) / (isRegular ? 36 : 28) : 0))
                     .overlay(alignment: .top) { if canSwipe { stamp } }
                     .simultaneousGesture(canSwipe ? swipe(card) : nil)
-                    .animation(.spring(duration: 0.25), value: drag)
+                    .animation(reduceMotion ? nil : .spring(duration: 0.25), value: drag)
                     buttons(card)
+                } else if !loaded {
+                    ProgressView("Loading questions…")
+                        .frame(maxHeight: .infinity)
                 } else {
                     ContentUnavailableView {
-                        Label(loaded ? "All caught up" : "Loading", systemImage: "hand.thumbsup")
+                        if error == nil {
+                            Label("All caught up", systemImage: "checkmark.circle")
+                        } else {
+                            Label("Couldn’t load questions", systemImage: "wifi.exclamationmark")
+                        }
                     } description: {
-                        Text(history.isEmpty ? "Nothing to answer right now." : "Your answers are saved and delivered to your agents.")
+                        Text(error ?? (history.isEmpty ? "Nothing to answer right now." : "Your answers are saved. Review them in History."))
                     } actions: {
                         Button("Check again") { Task { await load() } }
                     }
                     .frame(maxHeight: .infinity)
                 }
                 receiptRow
-                if isRegular { Spacer(minLength: 0) }
             }
             .frame(maxWidth: stageWidth, maxHeight: .infinity)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, isRegular ? 24 : 16)
-            .padding(.bottom, isRegular ? 16 : 8)
+            .padding(.top, 8)
+            .padding(.bottom, isRegular ? 16 : 6)
         }
+        .background(Harbor.canvas)
         .background { if shortcutsActive { keyboardShortcuts } }
         .navigationTitle("Yay/Nay")
         .navigationBarTitleDisplayMode(.inline)
@@ -292,11 +297,6 @@ struct YayNayView: View {
                 Button { showingHistory = true } label: { Image(systemName: "clock.arrow.circlepath") }
                     .accessibilityLabel("History")
                     .accessibilityIdentifier("yaynayHistory")
-                if !cards.isEmpty {
-                    Text("\(cards.count) left")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let ret = model.returnURL {
@@ -427,7 +427,7 @@ struct YayNayView: View {
                     .foregroundStyle(status.tint)
                     .symbolEffect(.pulse, isActive: status.tone == .busy)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(status.text).font(.caption.weight(.medium))
+                    Text(status.text).font(.caption.weight(.medium)).foregroundStyle(Harbor.muted)
                     if let detail = status.detail {
                         Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                     }
@@ -437,13 +437,13 @@ struct YayNayView: View {
                 .accessibilityIdentifier("deliveryStatus")
                 if !sendable.isEmpty {
                     Button("Send now") { Task { await sendNow() } }
-                        .buttonStyle(.borderedProminent)
+                        .harborAction()
                         .controlSize(.mini)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .background(Harbor.paper, in: RoundedRectangle(cornerRadius: 12))
             .overlay {
                 if status.tone == .bad { RoundedRectangle(cornerRadius: 10).strokeBorder(.red.opacity(0.5)) }
             }
@@ -495,8 +495,7 @@ struct YayNayView: View {
         }
         if !sending.isEmpty { return .init(tone: .busy, text: "Sending \(answers(sending)) to the agent \(inTime(sending))…") }
         if !saved.isEmpty {
-            let one = saved.reduce(0) { $0 + $1.pending } == 1
-            return .init(tone: .info, text: "\(answers(saved)) saved. The agent gets \(one ? "it" : "them") when it next checks in.")
+            return .init(tone: .info, text: "\(answers(saved)) saved · Waiting for the agent")
         }
         if let last = deliveries.compactMap(\.delivered).max() {
             return .init(tone: .ok, text: "Delivered at \(last.formatted(date: .omitted, time: .shortened))")
@@ -504,64 +503,66 @@ struct YayNayView: View {
         return nil
     }
 
-    @ViewBuilder private func buttons(_ card: YayNayCard) -> some View {
-        if let options = card.options {
-            if card.isRichCompare {
+    private func buttons(_ card: YayNayCard) -> some View {
+        VStack(spacing: 10) {
+            if let options = card.options, !card.isRichCompare {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(options) { option in
+                            Button { Task { await answer(YayNayVerdict(verdict: "choice", choice: option.id), for: card) } } label: {
+                                Text(option.label).fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: min(230, CGFloat(options.count) * 64))
+            }
+            if card.options == nil {
                 HStack(spacing: 10) {
+                    vote("Nay", verdict: "nay", symbol: "xmark", tint: Harbor.coral, card: card)
+                    vote("Maybe", verdict: "maybe", symbol: nil, tint: Harbor.muted, card: card)
+                    vote("Yay", verdict: "yay", symbol: "checkmark", tint: Harbor.mint, card: card)
+                }
+            }
+            HStack(spacing: 0) {
+                if card.options != nil {
                     Button { Task { await answer(YayNayVerdict(verdict: "maybe"), for: card) } } label: {
-                        Text("Skip").frame(maxWidth: .infinity, minHeight: 38)
+                        Label("Skip", systemImage: "forward.end").frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(.secondary)
-                    Button { replyTarget = ReplyTarget(card: card, choice: nil) } label: {
-                        Label("Speak", systemImage: "mic.fill").frame(maxWidth: .infinity, minHeight: 38)
-                    }
-                    .buttonStyle(.borderedProminent)
                 }
-                .fontWeight(.semibold)
-            } else {
-                VStack(spacing: 8) {
-                    ForEach(options) { option in
-                        Button { Task { await answer(YayNayVerdict(verdict: "choice", choice: option.id), for: card) } } label: {
-                            Text(option.label).fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                    HStack(spacing: 10) {
-                        Button("Skip") { Task { await answer(YayNayVerdict(verdict: "maybe"), for: card) } }
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
-                        Button { replyTarget = ReplyTarget(card: card, choice: nil) } label: {
-                            Label("Speak", systemImage: "mic.fill")
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .font(.subheadline)
-                }
-            }
-        } else {
-            HStack(spacing: 8) {
-                Button { Task { await answer(YayNayVerdict(verdict: "nay"), for: card) } } label: {
-                    Label("Nay", systemImage: "xmark").frame(maxWidth: .infinity, minHeight: 42)
-                }
-                .tint(.red)
-                Button { Task { await answer(YayNayVerdict(verdict: "maybe"), for: card) } } label: {
-                    Text("Maybe").frame(maxWidth: .infinity, minHeight: 42)
-                }
-                .tint(.gray)
                 Button { replyTarget = ReplyTarget(card: card, choice: nil) } label: {
-                    Image(systemName: "mic.fill").frame(width: 44, height: 42)
+                    Label("Reply", systemImage: "waveform").frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .tint(.accentColor)
-                .accessibilityLabel("Speak reply")
-                Button { Task { await answer(YayNayVerdict(verdict: "yay"), for: card) } } label: {
-                    Label("Yay", systemImage: "checkmark").frame(maxWidth: .infinity, minHeight: 42)
+                .accessibilityHint("Type or dictate a reply")
+                Button { Task { await answer(YayNayVerdict(verdict: "unclear"), for: card) } } label: {
+                    Label("Unclear", systemImage: "questionmark.bubble").frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .tint(.green)
+                .accessibilityHint("Ask the agent to rephrase the question")
             }
-            .buttonStyle(.bordered)
-            .fontWeight(.bold)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Harbor.muted)
         }
+        .frame(maxWidth: 620)
+    }
+
+    private func vote(_ title: String, verdict: String, symbol: String?, tint: Color, card: YayNayCard) -> some View {
+        Button {
+            Task { await answer(YayNayVerdict(verdict: verdict), for: card) }
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                if let symbol { Label(title, systemImage: symbol) }
+                Text(title)
+            }
+            .font(.headline)
+            .foregroundStyle(tint)
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(tint.opacity(0.13), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 
     /// Named receipt after Nay or Unclear so it's always clear which card the reason attaches to.
@@ -904,72 +905,77 @@ private struct CardView: View {
     let onInspectOption: (YayNayCard.Option) -> Void
     let onOpenWeb: () -> Void
     let onVerdictFromZoom: (YayNayVerdict) -> Void
-    let reply: () -> Void
-    let unclear: () -> Void
+    let remaining: Int
+    @State private var contentHeight: CGFloat?
 
     var body: some View {
         Group {
             if split, !card.media.isEmpty, let backend {
-                HStack(spacing: 0) {
-                    MediaView(card: card, files: card.media, backend: backend, onVerdict: card.options == nil ? onVerdictFromZoom : nil)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(.black)
-                    ScrollView {
-                        textBody
-                            .padding(20)
-                    }
-                    .frame(width: 380)
+                HStack(spacing: 24) {
+                    media(backend)
+                    ScrollView { textBody }
+                        .frame(width: 350)
                 }
+                .padding(24)
+                .paper(radius: 28)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if !card.media.isEmpty, let backend {
-                            MediaView(card: card, files: card.media, backend: backend, onVerdict: card.options == nil ? onVerdictFromZoom : nil)
-                                .frame(maxWidth: .infinity)
-                                .frame(minHeight: min(300, mediaHeight), maxHeight: mediaHeight)
-                                .background(.black)
-                        }
+                    VStack(alignment: .leading, spacing: regular ? 22 : 16) {
                         textBody
-                            .padding(.horizontal, regular ? 20 : 14)
-                            .padding(.bottom, regular ? 20 : 14)
-                            .padding(.top, card.media.isEmpty ? (regular ? 18 : 12) : 2)
+                        if !card.media.isEmpty, let backend {
+                            media(backend)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(regular ? 26 : 18)
+                    .paper(radius: 26)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
+                // Keep the response buttons next to short questions while long cards still scroll.
+                .frame(maxHeight: contentHeight)
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.hidden)
             }
         }
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
-        .clipShape(RoundedRectangle(cornerRadius: 18))
-        .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+    }
+
+    private func media(_ backend: Backend) -> some View {
+        MediaView(card: card, files: card.media, backend: backend, maxHeight: mediaHeight,
+                  onVerdict: card.options == nil ? onVerdictFromZoom : nil)
+            .frame(maxWidth: .infinity)
     }
 
     private var textBody: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text([card.channel, card.stage].joined(separator: " · ").uppercased())
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button(action: reply) { Label("Reply", systemImage: "square.and.pencil") }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .font(.caption)
-                Button(action: unclear) { Label("Unclear?", systemImage: "questionmark.bubble") }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .font(.caption)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: card.isRichCompare ? "rectangle.split.2x1" : "hand.thumbsup")
+                Text(card.channel.uppercased()).tracking(1).lineLimit(1)
+                if card.stage != "decision" {
+                    Text("·  \(card.stage.uppercased())").lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Text("\(remaining) left").monospacedDigit().foregroundStyle(Harbor.muted)
+                    .layoutPriority(1)
             }
-            Text(card.question).font(regular ? .title2.bold() : .title3.bold())
-            if let title = card.title { Text(title).font(.headline) }
-            if let hook = card.hook { Text(hook).font(.subheadline).foregroundStyle(.secondary) }
+            .font(.caption.weight(.bold))
+            .foregroundStyle(Color.accentColor)
+            Text(card.question)
+                .font(regular ? .largeTitle.bold() : .title.bold())
+                .tracking(-0.65)
+                .foregroundStyle(Harbor.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            if let title = card.title { Text(title).font(.headline).foregroundStyle(Harbor.ink) }
+            if let hook = card.hook { Text(hook).font(.body).foregroundStyle(Harbor.muted).lineSpacing(2) }
             if card.url != nil || card.app != nil {
                 Button(action: onOpenWeb) {
                     Label(
-                        card.app.map { "Open \($0) mockup" } ?? "Open \(card.url.flatMap(URL.init(string:))?.host() ?? "page")",
+                        card.app.map { "Open \(previewTitle($0))" } ?? "Open \(card.url.flatMap(URL.init(string:))?.host() ?? "page")",
                         systemImage: "safari"
                     )
                     .frame(maxWidth: .infinity, minHeight: 40)
                 }
-                .buttonStyle(.borderedProminent)
+                .harborAction()
             }
             if card.isRichCompare, let options = card.options {
                 CompareOptionsGrid(
@@ -983,7 +989,7 @@ private struct CardView: View {
             }
             if let details = card.details {
                 DisclosureGroup("Details") { Text(details).frame(maxWidth: .infinity, alignment: .leading) }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Harbor.muted)
             }
         }
     }
@@ -998,53 +1004,60 @@ private struct CompareOptionsGrid: View {
     let onInspect: (YayNayCard.Option) -> Void
     let onPick: (YayNayCard.Option) -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     private var columns: [GridItem] {
-        let count = regular && options.count >= 3 ? 3 : 2
-        return Array(repeating: GridItem(.flexible(), spacing: 10), count: count)
+        let count = typeSize.isAccessibilitySize ? 1 : (regular && options.count >= 3 ? 3 : 2)
+        return Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: count)
     }
 
+    // Keep the options aligned without reserving poster-sized spaces for links or plain text.
+    private var hasMedia: Bool { options.contains { $0.media?.isEmpty == false } }
+
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 10) {
-            ForEach(options) { option in
-                VStack(alignment: .leading, spacing: 6) {
+        LazyVGrid(columns: columns, spacing: 20) {
+            ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
+                let letter = String("ABCDEF".dropFirst(index).prefix(1))
+                VStack(alignment: .leading, spacing: 9) {
                     Button { onInspect(option) } label: {
-                        OptionThumbnail(card: card, option: option, backend: backend)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: regular ? 160 : 124)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay(alignment: .topTrailing) {
-                                Image(systemName: option.url != nil || option.app != nil ? "arrow.up.left.and.arrow.down.right" : "magnifyingglass")
-                                    .font(.caption2.weight(.bold))
-                                    .padding(5)
-                                    .background(.black.opacity(0.55), in: Circle())
-                                    .foregroundStyle(.white)
-                                    .padding(6)
+                        Group {
+                            if hasMedia {
+                                Color.clear.aspectRatio(3 / 4, contentMode: .fit)
+                            } else {
+                                Color.clear.frame(height: 110)
                             }
+                        }
+                        .overlay { OptionThumbnail(card: card, option: option, backend: backend) }
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(alignment: .bottomTrailing) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.caption2.weight(.bold))
+                                .padding(6)
+                                .background(.black.opacity(0.5), in: Circle())
+                                .foregroundStyle(.white)
+                                .padding(6)
+                        }
                     }
                     .buttonStyle(.plain)
-
-                    Text(option.label)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
+                    .accessibilityLabel("Inspect \(option.label)")
+                    .accessibilityIdentifier("inspectOption-\(option.id)")
+                    Text(option.label).font(.headline).foregroundStyle(Harbor.ink)
                     if let desc = option.description {
-                        Text(desc)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                        Text(desc).font(.subheadline).foregroundStyle(Harbor.muted)
                     }
-                    Spacer(minLength: 2)
                     Button { onPick(option) } label: {
-                        Text("Pick")
-                            .font(.caption.weight(.bold))
-                            .frame(maxWidth: .infinity, minHeight: 32)
+                        Text("Pick \(letter)")
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity, minHeight: 34)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .harborAction()
+                    .buttonBorderShape(.capsule)
+                    .accessibilityLabel("Pick \(letter), \(option.label)")
+                    .accessibilityIdentifier("pickOption-\(option.id)")
                 }
-                .padding(8)
-                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             }
         }
-        .padding(.top, 4)
+        .padding(.top, 8)
     }
 }
 
@@ -1053,35 +1066,49 @@ private struct OptionThumbnail: View {
     let option: YayNayCard.Option
     let backend: Backend?
     @State private var image: UIImage?
+    @State private var failed = false
+
+    private var video: Bool {
+        guard let file = option.media?.first else { return false }
+        return file.hasSuffix(".mp4") || file.hasSuffix(".mov")
+    }
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.85)
+            Harbor.canvas
             if let image {
                 Image(uiImage: image)
                     .resizable()
-                    .scaledToFill()
-                    .clipped()
+                    .scaledToFit()
+            } else if video {
+                Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(Harbor.ink)
+            } else if failed {
+                Label("Image unavailable", systemImage: "photo.badge.exclamationmark")
+                    .font(.footnote).foregroundStyle(Harbor.muted).padding()
             } else if option.media?.isEmpty == false {
-                ProgressView().tint(.white)
+                ProgressView()
             } else {
                 VStack(spacing: 6) {
-                    Image(systemName: option.url != nil || option.app != nil ? "globe" : "rectangle.on.rectangle")
-                        .font(.title2)
-                        .foregroundStyle(.white.opacity(0.9))
-                    Text(option.url != nil || option.app != nil ? "Tap to preview" : option.label)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.8))
+                    if let app = option.app {
+                        ProjectMark(name: app, size: 36)
+                    } else {
+                        Image(systemName: option.url != nil ? "globe" : "text.alignleft")
+                            .font(.title2)
+                            .foregroundStyle(Harbor.ink)
+                    }
+                    Text(option.url != nil || option.app != nil ? "Open preview" : "View details")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Harbor.muted)
                         .lineLimit(1)
                 }
                 .padding(8)
             }
         }
         .task(id: option.media?.first) {
-            guard image == nil, let file = option.media?.first, !(file.hasSuffix(".mp4") || file.hasSuffix(".mov")), let backend else { return }
-            if let data = try? await backend.fetch(backend.mediaURL(card, file)) {
-                image = UIImage(data: data)
-            }
+            guard image == nil, let file = option.media?.first, !video, let backend else { return }
+            failed = false
+            image = (try? await backend.fetch(backend.mediaURL(card, file))).flatMap(UIImage.init(data:))
+            failed = image == nil && !Task.isCancelled
         }
     }
 }
@@ -1097,6 +1124,7 @@ private struct OptionInspectorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var images: [String: UIImage] = [:]
     @State private var page = ""
+    @State private var failed: Set<String> = []
     @StateObject private var web = WebController()
 
     var body: some View {
@@ -1116,8 +1144,12 @@ private struct OptionInspectorSheet: View {
                     TabView(selection: $page) {
                         ForEach(media, id: \.self) { file in
                             Group {
-                                if let image = images[file] {
+                                if let backend, file.hasSuffix(".mp4") || file.hasSuffix(".mov") {
+                                    VideoView(card: card, file: file, backend: backend)
+                                } else if let image = images[file] {
                                     ZoomableImage(image: image)
+                                } else if failed.contains(file) {
+                                    Text("Image unavailable").foregroundStyle(.white)
                                 } else {
                                     ProgressView().tint(.white)
                                 }
@@ -1132,8 +1164,11 @@ private struct OptionInspectorSheet: View {
                         page = media.first ?? ""
                         guard let backend else { return }
                         for file in media where images[file] == nil {
+                            if file.hasSuffix(".mp4") || file.hasSuffix(".mov") { continue }
                             if let data = try? await backend.fetch(backend.mediaURL(card, file)), let img = UIImage(data: data) {
                                 images[file] = img
+                            } else if !Task.isCancelled {
+                                failed.insert(file)
                             }
                         }
                     }
@@ -1143,25 +1178,40 @@ private struct OptionInspectorSheet: View {
             }
             .navigationTitle(option.label)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(option.media?.isEmpty == false ? .dark : nil, for: .navigationBar)
+            .toolbarBackground(option.media?.isEmpty == false ? Color.black : Color.clear, for: .navigationBar)
+            .toolbarBackground(option.media?.isEmpty == false ? .visible : .automatic, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                         .keyboardShortcut(.cancelAction)
                 }
-                ToolbarItemGroup(placement: .bottomBar) {
-                    Button(action: onPickWithNote) {
-                        Label("Pick + Speak", systemImage: "mic.fill")
-                    }
-                    .buttonStyle(.bordered)
-                    Spacer()
-                    Button(action: onPick) {
-                        Label("Pick \(option.label)", systemImage: "checkmark.circle.fill")
-                            .fontWeight(.semibold)
-                    }
-                    .buttonStyle(.borderedProminent)
+            }
+            .safeAreaInset(edge: .bottom) {
+                ViewThatFits(in: .horizontal) {
+                    HStack { actions }
+                    VStack { actions }
                 }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal)
+                .padding(.vertical, 10)
+                .frame(maxWidth: 620)
+                .frame(maxWidth: .infinity)
+                .background(Harbor.canvas)
             }
         }
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button(action: onPickWithNote) {
+            Label("Pick with note", systemImage: "waveform")
+                .frame(maxWidth: .infinity, minHeight: 34)
+        }
+        .buttonStyle(.bordered)
+        Button(action: onPick) {
+            Text("Pick \(option.label)").frame(maxWidth: .infinity, minHeight: 34)
+        }
+        .harborAction()
     }
 
     private func loadWeb() async {
@@ -1208,15 +1258,15 @@ private struct CardWebSheet: View {
                     }
                     ToolbarItemGroup(placement: .bottomBar) {
                         Button { onVerdict(YayNayVerdict(verdict: "nay")) } label: { Label("Nay", systemImage: "xmark") }
-                            .tint(.red)
+                            .tint(Harbor.coral)
                             .buttonStyle(.bordered)
                         Spacer()
                         Button(action: onSpeak) { Label("Speak", systemImage: "mic.fill") }
                             .buttonStyle(.bordered)
                         Spacer()
                         Button { onVerdict(YayNayVerdict(verdict: "yay")) } label: { Label("Yay", systemImage: "checkmark") }
-                            .tint(.green)
-                            .buttonStyle(.borderedProminent)
+                            .tint(Harbor.mint)
+                            .harborAction()
                     }
                 }
         }
@@ -1244,15 +1294,18 @@ private struct MediaView: View {
     let card: YayNayCard
     let files: [String]
     let backend: Backend
+    let maxHeight: CGFloat
     var onVerdict: ((YayNayVerdict) -> Void)?
     @State private var images: [String: UIImage] = [:]
+    @State private var failed: Set<String> = []
     @State private var page: String
     @State private var zoomed = false
 
-    init(card: YayNayCard, files: [String], backend: Backend, onVerdict: ((YayNayVerdict) -> Void)? = nil) {
+    init(card: YayNayCard, files: [String], backend: Backend, maxHeight: CGFloat, onVerdict: ((YayNayVerdict) -> Void)? = nil) {
         self.card = card
         self.files = files
         self.backend = backend
+        self.maxHeight = maxHeight
         self.onVerdict = onVerdict
         _page = State(initialValue: files.first ?? "")
     }
@@ -1260,38 +1313,22 @@ private struct MediaView: View {
     var body: some View {
         if let file = files.first, file.hasSuffix(".mp4") || file.hasSuffix(".mov") {
             VideoView(card: card, file: file, backend: backend)
+                .frame(height: maxHeight)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
         } else {
-            TabView(selection: $page) {
-                ForEach(files, id: \.self) { file in
-                    Group {
-                        if let image = images[file] {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .contentShape(Rectangle())
-                                .onTapGesture { zoomed = true }
-                                .overlay(alignment: .bottomTrailing) {
-                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                        .font(.caption.weight(.semibold))
-                                        .padding(6)
-                                        .background(.black.opacity(0.5), in: Circle())
-                                        .foregroundStyle(.white)
-                                        .padding(files.count > 1 ? 24 : 8)
-                                        .allowsHitTesting(false)
-                                }
-                                .accessibilityElement()
-                                .accessibilityAddTraits(.isButton)
-                                .accessibilityLabel("Zoom in")
-                                .accessibilityIdentifier("zoomImage")
-                        } else {
-                            ProgressView().tint(.white)
-                        }
+            Group {
+                if files.count == 1 {
+                    // Single images size to their contents. A page controller would also intercept the vote swipe.
+                    photo(page)
+                } else {
+                    TabView(selection: $page) {
+                        ForEach(files, id: \.self) { file in photo(file).tag(file) }
                     }
-                    .tag(file)
+                    .tabViewStyle(.page(indexDisplayMode: .always))
+                    .frame(height: maxHeight)
+                    .background(Harbor.canvas, in: RoundedRectangle(cornerRadius: 16))
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: files.count > 1 ? .always : .never))
             .task { await load() }
             .fullScreenCover(isPresented: $zoomed) {
                 ImageViewer(files: files, images: $images, page: $page, onVerdict: onVerdict).task { await load() }
@@ -1299,11 +1336,46 @@ private struct MediaView: View {
         }
     }
 
+    @ViewBuilder private func photo(_ file: String) -> some View {
+        if let image = images[file] {
+            Button { zoomed = true } label: {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.caption.weight(.semibold))
+                            .padding(6)
+                            .background(.black.opacity(0.5), in: Circle())
+                            .foregroundStyle(.white)
+                            .padding(files.count > 1 ? 24 : 8)
+                    }
+                    // Anchor the zoom affordance to the image even when a tall photo is height-limited.
+                    .frame(maxWidth: maxHeight * image.size.width / max(image.size.height, 1), maxHeight: maxHeight)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Zoom in")
+            .accessibilityIdentifier("zoomImage")
+        } else if failed.contains(file) {
+            Button("Retry image", systemImage: "arrow.clockwise") {
+                failed.remove(file)
+                Task { await load() }
+            }
+            .frame(height: 130)
+        } else {
+            ProgressView().frame(height: 130)
+        }
+    }
+
     private func load() async {
         for file in files where images[file] == nil {
-            guard let image = (try? await backend.fetch(backend.mediaURL(card, file))).flatMap(UIImage.init(data:)),
-                  images[file] == nil else { continue }
-            images[file] = image
+            if let data = try? await backend.fetch(backend.mediaURL(card, file)), let image = UIImage(data: data) {
+                images[file] = image
+                failed.remove(file)
+            } else if !Task.isCancelled {
+                failed.insert(file)
+            }
         }
     }
 }
@@ -1331,6 +1403,7 @@ private struct ImageViewer: View {
         }
         .tabViewStyle(.page(indexDisplayMode: files.count > 1 ? .always : .never))
         .background(.black)
+        .statusBarHidden()
         .ignoresSafeArea()
         .overlay(alignment: .topTrailing) {
             Button { dismiss() } label: {
@@ -1357,8 +1430,8 @@ private struct ImageViewer: View {
                             .padding(.horizontal, 18)
                             .padding(.vertical, 10)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
+                    .harborAction()
+                    .tint(Harbor.coral)
                     Button {
                         dismiss()
                         onVerdict(YayNayVerdict(verdict: "yay"))
@@ -1368,8 +1441,8 @@ private struct ImageViewer: View {
                             .padding(.horizontal, 18)
                             .padding(.vertical, 10)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
+                    .harborAction()
+                    .tint(Harbor.mint)
                 }
                 .padding(.bottom, 32)
             }
@@ -1378,7 +1451,7 @@ private struct ImageViewer: View {
     }
 }
 
-private struct ZoomableImage: UIViewRepresentable {
+struct ZoomableImage: UIViewRepresentable {
     let image: UIImage
 
     func makeUIView(context _: Context) -> ZoomView {
@@ -1606,33 +1679,35 @@ private struct ReplySheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 12) {
-                if let choice {
-                    Label("Picking \(choice.label)", systemImage: "checkmark.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.tint)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let choice {
+                        Label("Picking \(choice.label)", systemImage: "checkmark.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.tint)
+                    }
+                    Text(card.question).font(.title2.bold()).foregroundStyle(Harbor.ink)
+                    TextField("Type a reply or dictate below", text: $text, axis: .vertical)
+                        .focused($focused)
+                        .lineLimit(4...10)
+                        .padding(14)
+                        .paper(radius: 16)
+                    Button {
+                        if dictation.recording { dictation.stop() } else { focused = false; Task { await dictation.start(after: text) } }
+                    } label: {
+                        Label(dictation.recording ? "Stop" : "Dictate", systemImage: dictation.recording ? "stop.circle.fill" : "mic.fill")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .harborAction()
+                    .tint(dictation.recording ? Harbor.coral : .accentColor)
+                    Text(dictation.error ?? "Check the transcript before sending.")
+                        .font(.footnote)
+                        .foregroundStyle(dictation.error == nil ? Color.secondary : Color.red)
                 }
-                Text(card.question).font(.headline)
-                TextEditor(text: $text)
-                    .focused($focused)
-                    .frame(minHeight: 120)
-                    .padding(6)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-                Button {
-                    if dictation.recording { dictation.stop() } else { Task { await dictation.start(after: text) } }
-                } label: {
-                    Label(dictation.recording ? "Stop" : "Dictate", systemImage: dictation.recording ? "stop.circle.fill" : "mic.fill")
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(dictation.recording ? .red : .accentColor)
-                Text(dictation.error ?? "Spoken replies are transcribed on this device.")
-                    .font(.footnote)
-                    .foregroundStyle(dictation.error == nil ? Color.secondary : Color.red)
-                Spacer()
+                .padding()
             }
-            .padding()
-            .onAppear { focused = true }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Harbor.canvas)
             .onChange(of: dictation.transcript) { _, transcript in text = transcript }
             .navigationTitle(choice == nil ? "Reply" : "Pick & note")
             .navigationBarTitleDisplayMode(.inline)

@@ -1,50 +1,107 @@
 import SwiftUI
 
-/// Every app, newest deploy first: what the agent said about it, and whether you've looked yet.
+/// A display name for the navigation bar and lists. The exact slug remains in the URL and CLI commands.
+func previewTitle(_ name: String) -> String {
+    name.components(separatedBy: "--").map { $0.replacingOccurrences(of: "-", with: " ").capitalized }.joined(separator: " / ")
+}
+
 struct InboxView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openExternalURL
     @State private var showingSettings = false
     @State private var addingServer = false
+    @State private var filter = Filter.all
+
+    private enum Filter: String, CaseIterable {
+        case all = "All previews"
+        case new = "Unseen"
+        case drafts = "With drafts"
+
+        func matches(_ entry: InboxEntry) -> Bool {
+            switch self {
+            case .all: true
+            case .new: entry.unseen
+            case .drafts: entry.notes.draft > 0
+            }
+        }
+    }
+
+    private var entries: [InboxEntry] { model.inbox.filter(filter.matches) }
 
     var body: some View {
         List {
-            if let error = model.error {
-                Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.footnote) }
+            if !model.servers.isEmpty && model.loaded {
+                HarborHeader(subtitle: model.inboxSummary)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             }
-            ForEach(model.inbox) { entry in
-                let serverLabel = model.servers.count > 1 ? model.servers.first(where: { $0.url == entry.server })?.label : nil
-                NavigationLink(value: Route(server: entry.server, app: entry.name, path: entry.release.path)) {
-                    InboxRow(entry: entry, host: serverLabel)
-                }
-                .swipeActions(edge: .trailing) {
-                    if entry.expiresAt != nil {
-                        Button {
-                            Task { await model.pin(entry.server, entry.name) }
-                        } label: {
-                            Label("Pin", systemImage: "pin.fill")
-                        }
-                        .tint(.indigo)
+            if let error = model.error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(Harbor.coral).font(.footnote)
+                    .listRowBackground(Color.clear)
+            }
+            if !model.inbox.isEmpty {
+                filterBar
+                    .listRowInsets(EdgeInsets(top: 8, leading: 21, bottom: 4, trailing: 18))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                if entries.isEmpty {
+                    ContentUnavailableView {
+                        Label(filter == .new ? "All caught up" : "No drafts", systemImage: "checkmark.circle")
+                    } actions: {
+                        Button("Show all previews") { filter = .all }
                     }
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 }
-                .contextMenu { InboxRowMenu(entry: entry) }
+                ForEach(entries) { entry in
+                    let serverLabel = model.servers.count > 1 ? model.servers.first(where: { $0.url == entry.server })?.label : nil
+                    Button {
+                        model.open(entry.name, server: entry.server, path: entry.release.path)
+                    } label: {
+                        InboxRow(entry: entry, host: serverLabel)
+                            .padding(16)
+                            .paper()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("preview-\(entry.name)")
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .swipeActions(edge: .trailing) {
+                        if entry.expiresAt != nil {
+                            Button {
+                                Task { await model.pin(entry.server, entry.name) }
+                            } label: {
+                                Label("Pin", systemImage: "pin.fill")
+                            }
+                            .tint(.indigo)
+                        }
+                    }
+                    .contextMenu { InboxRowMenu(entry: entry) }
+                }
+            } else if model.loaded && !model.servers.isEmpty && model.error == nil {
+                ContentUnavailableView("Ready for your first preview", systemImage: "tray",
+                                       description: Text("Ask your agent to run `slipway deploy` in your project. The preview will appear here."))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Harbor.canvas)
         .overlay {
             if model.servers.isEmpty {
                 NoServersView(addingServer: $addingServer)
-            } else if model.loaded && model.inbox.isEmpty && model.error == nil {
-                // Touches pass through to the list, so pulling down still refreshes.
-                ContentUnavailableView("Nothing yet", systemImage: "tray", description: Text("What your agents deploy shows up here."))
-                    .allowsHitTesting(false)
             } else if !model.loaded {
                 ProgressView().allowsHitTesting(false)
             }
         }
         .sheet(isPresented: $addingServer) { AddServerView() }
         .refreshable { await model.refresh() }
-        .navigationTitle("Slipway")
+        .navigationTitle("Inbox")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let ret = model.returnURL {
                 ToolbarItem(placement: .topBarLeading) {
@@ -62,6 +119,40 @@ struct InboxView: View {
         }
         .sheet(isPresented: $showingSettings) { SettingsView() }
     }
+
+    private var filterBar: some View {
+        HStack {
+            Text(filter.rawValue)
+                .font(.title2.bold())
+                .foregroundStyle(Harbor.ink)
+                .accessibilityAddTraits(.isHeader)
+            if filter != .all {
+                Text("\(entries.count)").font(.headline).foregroundStyle(Harbor.muted)
+            }
+            Spacer()
+            Menu {
+                Picker("Filter", selection: $filter) {
+                    ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+            } label: {
+                Image(systemName: filter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                    .font(.title2)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Filter previews")
+            .accessibilityValue(filter.rawValue)
+        }
+    }
+}
+
+extension AppModel {
+    var inboxSummary: String {
+        switch inbox.filter(\.unseen).count {
+        case 0: inbox.isEmpty ? "Your preview inbox" : "All previews seen"
+        case 1: "1 new preview"
+        case let n: "\(n) new previews"
+        }
+    }
 }
 
 struct NoServersView: View {
@@ -73,7 +164,7 @@ struct NoServersView: View {
         } description: {
             Text("Run `slipway pair` on your Slipway server and scan its code with the Camera app.")
         } actions: {
-            Button("Add a server") { addingServer = true }.buttonStyle(.borderedProminent)
+            Button("Add a server") { addingServer = true }.harborAction()
         }
     }
 }
@@ -100,41 +191,86 @@ struct InboxRowMenu: View {
 
 struct InboxRow: View {
     let entry: InboxEntry
-    /// The server's host, when there's more than one server.
     let host: String?
+    var sidebar = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Circle()
-                .fill(entry.unseen ? Color.accentColor : .clear)
-                .frame(width: 9, height: 9)
-                .accessibilityLabel(entry.unseen ? "New" : "")
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(entry.name).font(.headline).lineLimit(1)
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            row(now: context.date)
+        }
+    }
+
+    private func row(now: Date) -> some View {
+        HStack(alignment: .top, spacing: sidebar ? 10 : 14) {
+            ProjectMark(name: entry.name, size: sidebar ? 38 : 50)
+                .overlay(alignment: .topTrailing) {
+                    if entry.unseen {
+                        Circle().fill(Color.accentColor)
+                            .frame(width: 12, height: 12)
+                            .overlay(Circle().stroke(Harbor.paper, lineWidth: 2))
+                            .offset(x: 2, y: -2)
+                            .accessibilityLabel("New")
+                    }
+                }
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    Text(previewTitle(entry.name))
+                        .font(sidebar ? .subheadline.bold() : .headline)
+                        .foregroundStyle(Harbor.ink)
+                        .lineLimit(2)
+                        .accessibilityIdentifier(entry.name)
                     if let status = entry.status { StatusDot(status: status) }
-                    Spacer(minLength: 4)
-                    Text(ago(entry.updated)).font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    if !sidebar {
+                        Text(ago(entry.updated, now: now)).font(.caption).foregroundStyle(Harbor.muted).layoutPriority(1)
+                    }
                 }
                 if let summary = entry.release.summary {
-                    Text(summary).font(.subheadline).lineLimit(3)
+                    Text(summary)
+                        .font(sidebar ? .footnote : .subheadline)
+                        .lineSpacing(1)
+                        .lineLimit(sidebar ? 2 : 3)
+                        .foregroundStyle(Harbor.ink)
                 }
-                let source = [entry.release.source, host ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-                if !source.isEmpty {
-                    Text(source).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
-                }
-                if entry.notes.draft > 0 || entry.notes.sent > 0 || entry.expiresAt != nil {
-                    HStack(spacing: 6) {
-                        if entry.notes.draft > 0 { Badge(text: "\(entry.notes.draft) draft", color: .orange) }
-                        if entry.notes.sent > 0 { Badge(text: "\(entry.notes.sent) with agent", color: .blue) }
-                        if let expiresAt = entry.expiresAt {
-                            Text("expires \(expiresIn(expiresAt))").font(.caption2).foregroundStyle(.secondary)
+                let source = [entry.release.source, host ?? "", sidebar ? ago(entry.updated, now: now) : ""]
+                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { sourceLabel(source); Spacer(minLength: 0); statusLabels }
+                    VStack(alignment: .leading, spacing: 5) {
+                        sourceLabel(source)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) { statusLabels }
+                            VStack(alignment: .leading, spacing: 4) { statusLabels }
                         }
                     }
                 }
+                .padding(.top, 2)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, sidebar ? 5 : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func sourceLabel(_ source: String) -> some View {
+        if !source.isEmpty {
+            HStack(spacing: 6) {
+                Image(systemName: "terminal").accessibilityHidden(true)
+                Text(source).lineLimit(1)
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Harbor.muted)
+        }
+    }
+
+    @ViewBuilder private var statusLabels: some View {
+        if entry.notes.draft > 0 {
+            Badge(text: entry.notes.draft == 1 ? "1 draft" : "\(entry.notes.draft) drafts", color: Harbor.ochre)
+        }
+        if entry.notes.sent > 0 { Badge(text: "\(entry.notes.sent) with agent", color: Harbor.mint) }
+        if let expiresAt = entry.expiresAt {
+            Text("Expires \(expiresIn(expiresAt))").font(.caption2).foregroundStyle(Harbor.muted)
+        }
     }
 }
 

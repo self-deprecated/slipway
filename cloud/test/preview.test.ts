@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
 import { sha256Hex, signToken } from "../src/crypto.ts";
+import { transactionSync } from "./transaction.ts";
 
 // Newer than this package's Node types.
 const { registerHooks } = (process as any).getBuiltinModule("node:module");
@@ -29,7 +30,7 @@ function storage() {
     const rows = db.prepare(sql).all(...args);
     return { toArray: () => rows, one: () => rows[0] };
   };
-  return { sql: { exec }, getAlarm: async () => null, setAlarm: async () => {} };
+  return { sql: { exec }, transactionSync: transactionSync(db), getAlarm: async () => null, setAlarm: async () => {} };
 }
 
 function namespace(DO: any, before = (_path: string) => {}) {

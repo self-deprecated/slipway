@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
+import { transactionSync } from "./transaction.ts";
 
 // Newer than this package's Node types.
 const { registerHooks } = (process as any).getBuiltinModule("node:module");
@@ -36,7 +37,7 @@ function open() {
     return { toArray: () => rows, one: () => rows[0] };
   };
   const ctx = {
-    storage: { sql: { exec }, setAlarm: async () => {} },
+    storage: { sql: { exec }, transactionSync: transactionSync(db), setAlarm: async () => {} },
     waitUntil: (work: Promise<unknown>) => void background.push(work),
     getWebSockets: (tag: string) => (sockets.has(tag.slice("batch:".length)) ? [{ send() {} }] : []),
   };

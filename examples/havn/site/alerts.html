@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trip alerts · Havn</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="mark.svg">
+</head>
+<body>
+  <header>
+    <a class="brand" href="index.html">HAVN</a>
+    <a href="pass.html">My tickets ↗</a>
+  </header>
+  <img id="crossing" class="hero" src="crossing.webp" alt="Ferry sailing past the lighthouse on Hven">
+  <main>
+    <p class="eyebrow">My trip &nbsp; / &nbsp; Hven</p>
+    <h1>Trip alerts</h1>
+    <p>Which updates would you like on your phone?</p>
+    <form>
+      <div class="ticket">
+        <label>Gate changes <input type="checkbox" checked></label>
+        <label>Weather delays <input type="checkbox" checked></label>
+        <label>Last ferry reminder <input type="checkbox"></label>
+      </div>
+      <button class="primary" id="save">Save changes</button>
+      <p role="status" id="result"></p>
+    </form>
+    <script>
+      document.querySelector('form').onsubmit = e => {
+        e.preventDefault();
+        document.querySelector('#result').textContent = 'Preferences saved';
+      };
+    </script>
+  </main>
+  <nav aria-label="More from Havn">
+    <a href="index.html">Book tickets</a>
+    <a href="map.html">Island map</a>
+    <a href="alerts.html">Trip alerts</a>
+  </nav>
+</body>
+</html>

@@ -1,9 +1,38 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { base64Decode, base64Encode, sealPush, sha256Hex, signToken, verifyToken } from "../src/crypto.ts";
 import { cliAuthPage, landingPage, previewAuthPage, privacyPage, supportPage } from "../src/pages.ts";
-import { serveSiteAsset } from "../src/site-assets.ts";
-import { contentTypeFor, parsePreviewHost, parseUserHost, previewHost } from "../src/types.ts";
+import { HAVN, serveSiteAsset } from "../src/site-assets.ts";
+import { contentTypeFor, MEDIA_RE, parsePreviewHost, parseUserHost, previewHost } from "../src/types.ts";
+
+test("the welcome preview and posters match the runnable Havn example", async () => {
+  const root = new URL("../../examples/havn/", import.meta.url);
+  const paths = new Set(HAVN.site.map(asset => asset.path));
+  assert.ok(paths.has("/index.html"));
+  for (const asset of HAVN.site) {
+    const bytes = await readFile(new URL("site" + asset.path, root));
+    assert.equal(asset.sha256, await sha256Hex(bytes), asset.path);
+    assert.equal(asset.size, bytes.length);
+    assert.equal(asset.base64, bytes.toString("base64"));
+    if (/\.(css|html)$/.test(asset.path)) {
+      for (const [, ref] of bytes.toString().matchAll(/(?:href="|src="|url\()([^")]+)["\)]/g)) {
+        assert.ok(paths.has("/" + ref), `missing ${ref} in ${asset.path}`);
+      }
+    }
+  }
+  const [comparison] = JSON.parse(await readFile(new URL("cards.json", root), "utf8"));
+  assert.equal(HAVN.card.question, comparison.question);
+  assert.equal(HAVN.card.options.length, 2);
+  for (const [i, option] of HAVN.card.options.entries()) {
+    const bytes = await readFile(new URL(comparison.options[i].media[0], root));
+    const poster = HAVN.posters[i];
+    assert.match(poster.file, MEDIA_RE);
+    assert.equal(poster.file, (await sha256Hex(bytes)).slice(0, 16) + ".webp");
+    assert.equal(poster.base64, bytes.toString("base64"));
+    assert.deepEqual(option, { ...comparison.options[i], media: [poster.file] });
+  }
+});
 
 test("previewHost, parsePreviewHost, and parseUserHost enforce single-level hostnames", () => {
   const host = previewHost("landing--feature", "a1b2c3d4", "slipway.link");

@@ -6,7 +6,7 @@ import QuickLook
 import SwiftUI
 import WebKit
 
-/// An app in a web view, where you tap what should change and say how. Notes stay drafts until you send them.
+/// An app in a web view, where you tap what should change and send a note or save a draft.
 struct ReviewView: View {
     let route: Route
     @Environment(AppModel.self) private var model
@@ -36,10 +36,11 @@ struct ReviewView: View {
                     LiveARPanel(scene: scene) { web.stopAR() }
                         .frame(height: bounds.size.height * 0.62)
                 }
+                if web.markup { markupGuide }
                 webContent
             }
         }
-        .onDisappear { web.stopAR() }
+            .onDisappear { web.stopAR() }
             .overlay {
                 if let loadError = web.loadError {
                     ContentUnavailableView {
@@ -48,12 +49,12 @@ struct ReviewView: View {
                         Text(loadError)
                     } actions: {
                         Button("Try again") { Task { await reloadPage() } }
-                            .buttonStyle(.borderedProminent)
+                            .harborAction()
                     }
                     .background(Color(.systemBackground))
                 }
             }
-            .navigationTitle(route.app)
+            .navigationTitle(previewTitle(route.app))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if isRegular {
@@ -112,7 +113,7 @@ struct ReviewView: View {
             }
             .task(id: route) { await open() }
             .sheet(item: $pick, onDismiss: { Task { await web.clearHighlight() } }) { pick in
-                PickSheet(pick: pick, widen: widen, save: save)
+                PickSheet(pick: pick, otherDrafts: route.server == model.cloudURL ? 0 : notes.filter(\.isDraft).count, widen: widen, save: save)
             }
             .sheet(isPresented: Binding(get: { !isRegular && showingNotes }, set: { if !isRegular { showingNotes = $0 } })) {
                 NotesView(server: route.server, app: route.app, notes: $notes, onClose: { showingNotes = false })
@@ -157,11 +158,35 @@ struct ReviewView: View {
             // Marking up is the membership's (docs/adr/0001-free-server-paid-app.md); looking isn't.
             if web.markup || model.isMember { web.setMarkup(!web.markup) } else { model.showingPaywall = true }
         } label: {
-            Label("Markup", systemImage: "pencil.tip.crop.circle")
+            HStack(spacing: 6) {
+                Image(systemName: "pencil.tip.crop.circle")
+                if !isRegular && verticalSizeClass != .compact {
+                    Text("Markup").font(.subheadline.weight(.semibold))
+                }
+            }
+            .foregroundStyle(web.markup ? Color.white : Color.primary)
         }
         .accessibilityIdentifier("markup")
+        .accessibilityLabel("Markup")
         .accessibilityValue(web.markup ? "On" : "Off")
-        if web.markup { button.buttonStyle(.borderedProminent) } else { button }
+        if web.markup { button.buttonStyle(.borderedProminent).tint(Harbor.toolbarFill) } else { button }
+    }
+
+    /// Keep the page's first row tappable, even under the guide.
+    private var markupGuide: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "scope").foregroundStyle(.tint).accessibilityHidden(true)
+            Text("Tap what should change").foregroundStyle(Harbor.ink)
+            Spacer(minLength: 0)
+            Button("Whole page") { Task { await pickPage() } }
+                .fontWeight(.semibold)
+                .frame(minHeight: 44)
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 3)
+        .background(Harbor.canvas)
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     @ViewBuilder private var banner: some View {
@@ -181,18 +206,6 @@ struct ReviewView: View {
             .padding(.vertical, 10)
             .background(.regularMaterial, in: Capsule())
             .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
-            .padding(.top, 8)
-        } else if web.markup {
-            HStack(spacing: 16) {
-                Text("Tap what should change").font(.subheadline.weight(.medium))
-                if !isRegular { Spacer() }
-                Button("Whole page") { Task { await pickPage() } }.font(.subheadline)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(.regularMaterial, in: Capsule())
-            .shadow(color: .black.opacity(isRegular ? 0.12 : 0), radius: 8, y: 2)
-            .padding(.horizontal)
             .padding(.top, 8)
         } else if let liveId = entry?.release.id, let loadedReleaseId, liveId != loadedReleaseId {
             HStack(spacing: 12) {
@@ -331,7 +344,7 @@ struct ReviewView: View {
     private func save(_ text: String, _ pick: Pick, _ sendImmediately: Bool) async throws {
         guard model.isMember else { throw BackendError(message: "Notes need a Self Deprecated membership.") }
         guard let backend = model.backend(route.server) else { throw BackendError(message: "You're signed out.") }
-        var note = try await backend.addNote(route.app, Backend.NewNote(
+        let note = try await backend.addNote(route.app, Backend.NewNote(
             release: loadedReleaseId ?? entry?.release.id,
             path: pick.path,
             text: text,
@@ -341,8 +354,13 @@ struct ReviewView: View {
         ))
         // Self-hosted servers ignore `send: true` on POST; trigger /feedback/send so one-tap send works everywhere.
         if sendImmediately, note.sent == nil {
-            _ = try? await backend.send(route.app)
-            notes = (try? await backend.notes(route.app, state: "all")) ?? notes
+            notes.insert(note, at: 0)
+            do {
+                _ = try await backend.send(route.app)
+                await loadNotes()
+            } catch {
+                model.notice = "Saved as a draft. Open Notes to try sending again."
+            }
             return
         }
         notes.insert(note, at: 0)
@@ -388,78 +406,54 @@ private struct PickSheet: View {
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let otherDrafts: Int
     let widen: () async -> Pick?
     let save: (String, Pick, Bool) async throws -> Void
 
-    init(pick: Pick, widen: @escaping () async -> Pick?, save: @escaping (String, Pick, Bool) async throws -> Void) {
+    init(pick: Pick, otherDrafts: Int, widen: @escaping () async -> Pick?, save: @escaping (String, Pick, Bool) async throws -> Void) {
         _current = State(initialValue: pick)
+        self.otherDrafts = otherDrafts
         self.widen = widen
         self.save = save
     }
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var compactHeight: CGFloat {
+        guard let target = current.target, target.rect.width > target.viewport.width * 0.55,
+              target.rect.width > target.rect.height * 4, typeSize <= .large else { return 472 }
+        return 375
+    }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    TextField("What should change?", text: $text, axis: .vertical)
-                        .lineLimit(3...8)
-                        .focused($focused)
-                        .accessibilityIdentifier("noteText")
-                    Button {
-                        if dictation.recording {
-                            dictation.stop()
-                        } else {
-                            focused = false
-                            Task { await dictation.start(after: text) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    selection
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextField("What should change?", text: $text, axis: .vertical)
+                            .lineLimit(2...8)
+                            .focused($focused)
+                            .accessibilityLabel("What should change?")
+                            .accessibilityIdentifier("noteText")
+                        Divider()
+                        ViewThatFits(in: .horizontal) {
+                            HStack { voiceButton; Spacer(); sendButton }
+                            VStack(alignment: .leading) { voiceButton; sendButton }
                         }
-                    } label: {
-                        Label(
-                            dictation.recording ? "Stop dictating" : "Speak note",
-                            systemImage: dictation.recording ? "stop.circle.fill" : "mic.fill"
-                        )
-                        .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(dictation.recording ? .red : .accentColor)
+                    .padding(16)
+                    .paper()
                     if let micError = dictation.error {
-                        Text(micError).font(.footnote).foregroundStyle(.red)
+                        Text(micError).font(.footnote).foregroundStyle(Harbor.coral)
                     }
-                    if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+                    if let error { Text(error).font(.footnote).foregroundStyle(Harbor.coral) }
                 }
-                // What was picked comes first: the screenshot can be taller than what the keyboard leaves.
-                Section {
-                    HStack(alignment: .firstTextBaseline) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            if let target = current.target {
-                                if let label = target.text, !label.isEmpty {
-                                    Text(label).font(.footnote).lineLimit(2)
-                                }
-                                Text(target.selector).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
-                            } else {
-                                Text("The whole page").font(.footnote)
-                            }
-                            Text(current.path).font(.caption.monospaced()).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 8)
-                        if current.target != nil {
-                            Button("Bigger area") {
-                                Task { if let wider = await widen() { current = wider } }
-                            }
-                            .font(.footnote)
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                    if let image = current.image {
-                        Image(uiImage: current.target.map { image.around($0) } ?? image)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: sizeClass == .regular ? 280 : 200)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
-                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 8)
             }
+            .background(Harbor.canvas)
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: dictation.transcript) { _, transcript in text = transcript }
             .onDisappear { dictation.stop() }
             .navigationTitle("Note")
@@ -472,17 +466,92 @@ private struct PickSheet: View {
                     }
                     .keyboardShortcut(.cancelAction)
                 }
-                ToolbarItemGroup(placement: .confirmationAction) {
-                    Button("Send") { Task { await submit(sendNow: true) } }
-                        .disabled(saving || trimmed.isEmpty)
-                    Button("Save") { Task { await submit(sendNow: false) } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save draft") { Task { await submit(sendNow: false) } }
                         .disabled(saving || trimmed.isEmpty)
                         .keyboardShortcut(.return, modifiers: .command)
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { focused = false }
+                }
             }
-            .onAppear { focused = true }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(compactHeight), .large])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(saving || !trimmed.isEmpty || dictation.recording)
+    }
+
+    private var selection: some View {
+        VStack(spacing: 12) {
+            if let image = current.image {
+                Image(uiImage: current.target.map { image.around($0) } ?? image)
+                    .resizable()
+                    .scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .frame(maxWidth: .infinity, maxHeight: sizeClass == .regular ? 235 : (focused ? 106 : 144))
+                    .accessibilityLabel("Screenshot of the selected area")
+            }
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let target = current.target {
+                        Text(target.selector)
+                            .font(.footnote.monospaced().weight(.semibold)).foregroundStyle(.tint)
+                            .lineLimit(2).truncationMode(.middle)
+                        let description = [target.text, current.path == "/" ? nil : current.path]
+                            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                        if !description.isEmpty {
+                            Text(description).font(.caption).lineLimit(1).truncationMode(.middle).foregroundStyle(Harbor.muted)
+                        }
+                    } else {
+                        Text("Whole page").font(.subheadline.weight(.semibold))
+                        Text(current.path).font(.caption.monospaced()).lineLimit(1).foregroundStyle(Harbor.muted)
+                    }
+                }
+                Spacer(minLength: 0)
+                if current.target != nil {
+                    Button {
+                        Task { if let wider = await widen() { current = wider } }
+                    } label: {
+                        Label("Bigger area", systemImage: "arrow.up.left.and.arrow.down.right")
+                            .font(.footnote.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+        .paper()
+    }
+
+    private var voiceButton: some View {
+        Button {
+            if dictation.recording {
+                dictation.stop()
+            } else {
+                focused = false
+                Task { await dictation.start(after: text) }
+            }
+        } label: {
+            Label(dictation.recording ? "Stop dictating" : "Speak note",
+                  systemImage: dictation.recording ? "stop.circle.fill" : "waveform")
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
+        }
+        .tint(dictation.recording ? Harbor.coral : .accentColor)
+    }
+
+    private var sendButton: some View {
+        Button { Task { await submit(sendNow: true) } } label: {
+            Label(otherDrafts > 0 ? "Send all (\(otherDrafts + 1))" : "Send now", systemImage: "arrow.up")
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 30)
+        }
+        .harborAction()
+        .buttonBorderShape(.capsule)
+        .disabled(saving || trimmed.isEmpty)
     }
 
     private func submit(sendNow: Bool) async {
@@ -500,17 +569,19 @@ private struct PickSheet: View {
 
 extension UIImage {
     /// The part of a screenshot of the page around a picked element (its outline included), so it reads at a glance.
-    /// The screenshot may be scaled from the page's CSS pixels (notes' images are at most 1200 px wide).
-    func around(_ target: Target, padding: CGFloat = 40) -> UIImage {
+    /// The screenshot may be scaled from the page's CSS pixels (saved images are at most 1800 px wide).
+    func around(_ target: Target) -> UIImage {
         guard let cgImage, target.viewport.width > 0 else { return self }
         let scale = size.width / target.viewport.width
+        let wide = target.rect.width > target.viewport.width * 0.55
+        let padding: CGFloat = wide ? 9 : 26
         var rect = CGRect(x: target.rect.x, y: target.rect.y, width: target.rect.width, height: target.rect.height)
             .applying(CGAffineTransform(scaleX: scale, y: scale))
             .insetBy(dx: -padding * scale, dy: -padding * scale)
-        // Not a sliver: at least half as tall as wide, and a third of the screen wide.
+        // Keep context around icons, but let a wide button fill the width of the note.
         let minWidth = size.width / 3
         if rect.width < minWidth { rect = rect.insetBy(dx: (rect.width - minWidth) / 2, dy: 0) }
-        if rect.height < rect.width / 2 { rect = rect.insetBy(dx: 0, dy: (rect.height - rect.width / 2) / 2) }
+        if !wide, rect.height < rect.width / 2 { rect = rect.insetBy(dx: 0, dy: (rect.height - rect.width / 2) / 2) }
         // Shift back inside the frame before clipping so elements near a wide screen's edge keep their context.
         if rect.width < size.width {
             rect.origin.x = min(max(rect.origin.x, 0), size.width - rect.width)
@@ -809,7 +880,8 @@ private let pickerScript = #"""
     if (!box) {
       box = document.createElement('div');
       box.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;box-sizing:border-box;' +
-        'border:3px solid #1f6feb;background:rgba(31,111,235,0.15);border-radius:6px;display:none';
+        'border:3px solid #087fc1;background:rgba(20,176,235,0.12);border-radius:8px;' +
+        'box-shadow:0 0 0 2px #fff,0 0 0 5px rgba(0,93,164,0.25);display:none';
       document.documentElement.appendChild(box);
     }
     return box;

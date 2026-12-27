@@ -19,7 +19,7 @@ final class CopyTests: XCTestCase {
     func testMarkingUpCopy() throws {
         app.launch()
         openCopy()
-        let row = app.descendants(matching: .any)["copyRow-e2e-post"].firstMatch
+        let row = app.descendants(matching: .any)["copyRow-night-sailings"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20), "the agent's post is listed")
         row.tap()
 
@@ -30,8 +30,9 @@ final class CopyTests: XCTestCase {
         XCTAssertTrue(status.label.hasPrefix("Revision 1 is in"), status.label)
         snap("copy-1-post")
 
-        // A word, selected, gets a comment from the edit menu.
-        text.doubleTap()
+        // Select the opening word. The center of a multiline post can land on a blank line or the feed marker.
+        let firstWord = text.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 18, dy: 11))
+        firstWord.doubleTap()
         let menuEntry = NSPredicate(format: "label == 'Comment' AND (elementType == %d OR elementType == %d)",
                                     XCUIElement.ElementType.menuItem.rawValue, XCUIElement.ElementType.button.rawValue)
         let comment = app.descendants(matching: .any).matching(menuEntry).firstMatch
@@ -52,7 +53,7 @@ final class CopyTests: XCTestCase {
         let note = app.descendants(matching: .any)["copyNoteField"].firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 5))
         note.tap()
-        note.typeText("Shorter please")
+        note.typeText("Lead with the sunset")
         app.buttons["Add"].tap()
         XCTAssertTrue(waitFor(status, prefix: ["Sends in", "2 drafts"]), status.label)
         let keyboardGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
@@ -67,8 +68,24 @@ final class CopyTests: XCTestCase {
         snap("copy-5-arriving")
         XCTAssertTrue(waitFor(status, prefix: ["Revision 2 is in"], timeout: 15), status.label)
         let revision = app.descendants(matching: .any)["copyRevision"].firstMatch
-        XCTAssertTrue(revision.label.contains("Shorter, less formal"), "with its summary: \(revision.label)")
+        XCTAssertTrue(revision.label.contains("Lead with the sunset and the new time"), "with its summary: \(revision.label)")
         snap("copy-6-revised")
+        let toggle = app.buttons["toggleChanges"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.tap()
+        XCTAssertEqual(toggle.label, "Show changes")
+        snap("copy-7-clean")
+        toggle.tap()
+        XCTAssertEqual(toggle.label, "Hide changes")
+        let lead = app.links.matching(NSPredicate(format: "label BEGINSWITH 'Stay for the sunset'")).firstMatch
+        XCTAssertTrue(lead.waitForExistence(timeout: 5))
+        lead.tap()
+        let reason = app.staticTexts["Give riders a reason to take the later boat."]
+        XCTAssertTrue(reason.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["copyPutBack"].isHittable)
+        snap("copy-8-why")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(reason.waitForNonExistence(timeout: 5))
     }
 
     private func openCopy() {

@@ -220,11 +220,11 @@ section { scroll-margin-top: 20px }
 .phone-title { text-align: center; font-weight: 700; font-size: 14px; padding-bottom: 13px }
 .phone-title svg { vertical-align: -1px; margin-right: 4px }
 .booking { background: #fffaf0; padding-bottom: 19px; text-align: center }
-.booking svg, .poster svg { width: 100%; display: block }
+.booking img, .poster img { width: 100%; aspect-ratio: 300 / 138; object-fit: cover; object-position: center 54%; display: block }
 .booking button { display: block; margin-inline: auto; border-radius: 5px }
 .trip { font: 33px/1.15 var(--serif); margin-top: 13px; padding: 2px 6px }
 .time { font-size: 14px; line-height: 32px; padding-inline: 5px }
-.booking .book { background: #133b4d; color: white; font-weight: 600; padding: 8px 20px; margin-top: 10px }
+.booking .book { background: #ff6c40; color: #181e28; font-weight: 600; padding: 8px 20px; margin-top: 10px }
 .booking button:hover, .booking [aria-pressed=true] { outline: 2px dashed #1379ec; outline-offset: 1px }
 .booking [aria-pressed=true] { outline-style: solid; outline-offset: 2px }
 .sheet { padding: 14px 16px 18px }
@@ -235,7 +235,7 @@ section { scroll-margin-top: 20px }
 .send:hover { background: #00469d }
 .poster { background: #fffaf0; text-align: center; border-radius: 14px; padding-block: 20px; margin: 4px 14px 0; overflow: hidden }
 .poster b { font: italic 40px/1 var(--serif) }
-.poster svg { margin-block: 18px }
+.poster img { margin-block: 18px }
 .verdict { display: flex; justify-content: space-between; padding: 18px 12px 0 }
 .verdict button { padding: 11px 15px; border-radius: 50px; background: #d4dfe8; font-weight: 650 }
 .verdict button:first-child { background: #ffd5d1; color: #a71a08 }
@@ -421,28 +421,13 @@ ${opts.isLanding ? `<script>${LANDING_SCRIPT}</script>` : ""}
 </html>`;
 }
 
-// One sample project across the three review modes. Everything stays in this tab.
-const ferry = `<svg viewBox="0 0 300 138" aria-label="An orange ferry crossing the sound at sunset" role="img">
-  <path fill="#f3be84" d="M0 0h300v138H0z"/>
-  <circle fill="#fff3c9" cx="197" cy="61" r="43"/>
-  <path fill="#aa7760" d="M0 56l50-16 60 32 30-8 39 15 71-27 50-8v62H0z"/>
-  <path fill="#266374" d="M0 73l27-14 40 4 71 26 58-5 80-21 24-1v76H0z"/>
-  <path fill="#153d50" d="M0 75l82 14h119l99-15v18H0z"/>
-  <path stroke="#fdd892" stroke-width="2" d="M179 94h56m-69 6h44m-27 7h69m-85 7h68m-53 8h36"/>
-  <path fill="#143248" d="M52 104h120l-13 12H76zM92 93V77h13v16zm35-3V71h2v19"/>
-  <path fill="#fff8dd" d="M72 104V91h46v-6h23v8l11 11z"/>
-  <path stroke="#143248" stroke-width="5" stroke-dasharray="6 4" d="M79 98h65"/>
-  <path fill="#fd6039" d="M53 103h121l-10 8H64zM92 76h13v6H92z"/>
-  <path fill="none" stroke="#fcf1c7" stroke-width="2" d="M0 116h105m-82 6h35m-44-11h20m193 14h56"/>
-  <path d="M52 29q6-1 9 5 1-7 9-8m3-8q4 0 7 3 2-6 7-6" fill="none" stroke="#102838" stroke-width="2"/>
-</svg>`;
-
+// The same Havn crossing as the welcome preview, the CLI example and the app screenshots.
 const screens = [
-  ["inbox", "Inbox", "Open the build from a notification. Your agent can point you straight to the page that changed with --look-at /pricing.", "Three deploys with release messages in the iPhone inbox"],
-  ["markup", "Markup", "Tap an HTML or SVG element. If you land on the label instead of the button, tap Bigger area. Type your note or say it out loud.", "A note on the Server box in a diagram, with Speak note and Bigger area controls"],
-  ["notes", "Notes", "Collect a few fixes before you send them. Each targeted note carries the selector, viewport and a screenshot with the element outlined.", "An unsent note beside an outlined screenshot of the selected box"],
-  ["yaynay", "Yay/Nay", "Swipe through images, clips or competing designs. Leave a voice reply when a yes or no won’t quite do it.", "A Yay/Nay card asking whether the Slipway icon looks sharp"],
-  ["copy", "Copy", "On a self-hosted server, edit a draft in place. Tap a change in the next revision to read the agent’s reason for it.", "A revised hackathon post with word changes highlighted and an Approve button"],
+  ["inbox", "Inbox", "See what each agent changed. Filter the list to find new previews or drafts you still need to send.", "Four Havn previews, with a release message from each agent and a draft count on Island Ferry"],
+  ["markup", "Markup", "Tap an HTML or SVG element. If you land on the label instead of the button, tap Bigger area. Type your note or say it out loud.", "A note asking for the total price on Havn’s ticket button, with Speak note and Bigger area controls"],
+  ["notes", "Notes", "Collect a few fixes before you send them. Each targeted note carries the selector, viewport and a screenshot with the element outlined.", "Two drafts showing the selected ferry illustration and ticket button"],
+  ["yaynay", "Yay/Nay", "Swipe through images, clips or competing designs. Leave a voice reply when a yes or no won’t quite do it.", "A choice between a sunset poster and a night poster for the last ferry"],
+  ["copy", "Copy", "Edit a draft in place. Tap a change in the next revision to read the agent’s reason for it.", "An edit to Havn’s late ferry announcement and the agent’s explanation for the change"],
 ];
 
 function command(title: string, value: string) {
@@ -485,10 +470,10 @@ export function landingPage(_apiDomain: string) {
         <div id="markup">
           <div class="phone-title"><svg width="11" height="13" viewBox="0 0 11 13" aria-hidden="true"><path fill="currentColor" d="M1 5h9v7H1z"/><path stroke="currentColor" fill="none" stroke-width="1.5" d="M3 6V4a2.5 2.5 0 0 1 5 0v2"/></svg>ferry--demo.slipway.link</div>
           <div class="booking" role="group" aria-label="Select an element">
-            ${ferry}
+            <img src="/assets/havn-sunset.webp" alt="The ferry passes Hven’s lighthouse at sunset" loading="lazy">
             <button class="trip" aria-pressed="false" data-selector="#route" data-note="Add the arrival port to the title.">The evening ferry</button>
-            <button class="time" aria-pressed="false" data-selector=".departure" data-note="Show the crossing time here too.">18:40 · Pier 3 · Copenhagen</button>
-            <button class="book" aria-pressed="true" data-selector="#book" data-note="Make this bigger. It’s hard to hit with my thumb.">Book a ticket</button>
+            <button class="time" aria-pressed="false" data-selector="#departure" data-note="Show the crossing time here too.">18:40 · Pier 3 · Copenhagen</button>
+            <button class="book" aria-pressed="true" data-selector="#book" data-note="Make this bigger. It’s hard to hit with my thumb.">Choose tickets</button>
           </div>
           <div class="sheet">
             <label for="note">Note <code id="target">#book</code></label>
@@ -498,7 +483,7 @@ export function landingPage(_apiDomain: string) {
         </div>
         <div id="verdict" hidden>
           <div class="phone-title">Yay/Nay · 1 of 1</div>
-          <div class="poster"><b>Last boat home</b>${ferry}<strong style="color:inherit">Use this for the night timetable?</strong></div>
+          <div class="poster"><b>Last boat home</b><img src="/assets/havn-crossing.webp" alt="The night ferry under a full moon" loading="lazy"><strong style="color:inherit">Use this for the night timetable?</strong></div>
           <div class="verdict">
             <button aria-pressed="false">Nay</button><button aria-pressed="false">Maybe</button><button aria-pressed="false">Yay</button>
           </div>
@@ -528,7 +513,7 @@ export function landingPage(_apiDomain: string) {
         </div>
         <div data-for="revision" hidden>
           <h3>Skip the preamble.</h3>
-          <p>On a self-hosted server, send an instruction right where the sentence needs work. Read the changes in place, then approve the final words.</p>
+          <p>Send an instruction right where the sentence needs work. Read the changes in place, then approve the final words.</p>
           <div class="console"><b>Agent · terminal</b><pre>$ slipway copy new ferry --file post.md</pre><pre>$ slipway copy wait ferry</pre><div class="result" role="status"></div></div>
         </div>
         <p class="fine">Simulated review. Your notes stay in this tab.</p>
@@ -551,7 +536,7 @@ export function landingPage(_apiDomain: string) {
       </noscript>
     </div>
     <figure class="devices">
-      <a class="tablet" href="/assets/ipad-inspector.webp"><img src="/assets/ipad-inspector.webp" alt="iPad with deploys, diagram and inspector side by side" loading="lazy" width="1100" height="1467"></a>
+      <a class="tablet" href="/assets/ipad-inspector.webp"><img src="/assets/ipad-inspector.webp" alt="iPad showing Slipway’s sidebar, the Havn booking page and two notes side by side" loading="lazy" width="1100" height="1467"></a>
       <a class="phone" href="/assets/iphone-inbox.webp"><img src="/assets/iphone-inbox.webp" alt="${screens[0][3]}" loading="lazy" width="540" height="1174"></a>
       <figcaption>Tap either screen to enlarge.</figcaption>
     </figure>
@@ -582,7 +567,7 @@ export function landingPage(_apiDomain: string) {
       </article>
       <article>
         <h3>Self-hosted · MIT</h3>
-        <p>Need a running Node app, persistent data or Copy reviews? Run the server on your Tailscale network, then pair your phone with <code>slipway pair</code>.</p>
+        <p>Need a running Node app or persistent data? Run the server on your Tailscale network, then pair your phone with <code>slipway pair</code>.</p>
         <a href="${repo}/blob/main/docs/self-hosting.md">Self-hosting guide ↗</a>
       </article>
     </div>

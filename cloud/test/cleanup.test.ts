@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
 import { sha256Hex } from "../src/crypto.ts";
+import { HAVN } from "../src/site-assets.ts";
+import { transactionSync } from "./transaction.ts";
 
 // Newer than this package's Node types.
 const { registerHooks } = (process as any).getBuiltinModule("node:module");
@@ -19,6 +21,7 @@ const entry = "../src/workspace-do.ts";
 const { WorkspaceDO } = (await import(entry)) as any;
 
 const DAY = 86_400_000;
+const WELCOME = HAVN.site.length; // the welcome app's files
 const pause = async (turns: number) => {
   while (turns--) await new Promise((resolve) => setImmediate(resolve));
 };
@@ -53,7 +56,7 @@ function open() {
       for (const key of keys) stored.delete(key);
     },
   };
-  const ctx = { storage: { sql: { exec }, setAlarm: async () => {} }, waitUntil: (p: Promise<unknown>) => background.push(p), getWebSockets: () => [] };
+  const ctx = { storage: { sql: { exec }, transactionSync: transactionSync(db), setAlarm: async () => {} }, waitUntil: (p: Promise<unknown>) => background.push(p), getWebSockets: () => [] };
   ws = new WorkspaceDO(ctx, { API_DOMAIN: "api.test", PREVIEW_DOMAIN: "slipway.link", BLOBS });
 }
 
@@ -120,13 +123,13 @@ test("a sweep frees more files than one R2 call may delete, and keeps shared and
   mock.timers.tick(DAY);
   await api(`blobs/${await sha256Hex("fresh")}`, "PUT", "fresh");
   await ws.alarm();
-  assert.equal(count("blobs"), 4); // welcome, live, shared, fresh
+  assert.equal(count("blobs"), WELCOME + 3); // and live, shared, fresh
   for (const text of ["live", "shared", "fresh"]) assert.ok(await has(text), text);
   assertConsistent();
   mock.timers.tick(11 * 60_000); // never deployed: goes once it is over 10 minutes old
   await ws.alarm();
   assert.equal(await has("fresh"), false);
-  assert.equal(count("blobs"), 3);
+  assert.equal(count("blobs"), WELCOME + 2);
 });
 
 test("ten expired apps are swept with one search for unused files", async () => {
@@ -136,7 +139,7 @@ test("ten expired apps are swept with one search for unused files", async () => 
   await ws.alarm();
   assert.equal(scans, 1);
   assert.equal(count("apps"), 1);
-  assert.equal(count("blobs"), 1);
+  assert.equal(count("blobs"), WELCOME);
   assertConsistent();
 });
 
@@ -147,7 +150,7 @@ test("removing an app through the API frees its files, but not those another app
   await api("apps/one", "DELETE");
   assert.equal(await has("one0"), false);
   assert.ok((await has("two")) && (await has("shared")));
-  assert.equal(count("blobs"), 3);
+  assert.equal(count("blobs"), WELCOME + 2);
   assertConsistent();
 });
 
@@ -180,8 +183,8 @@ test("note images and Yay/Nay media are deleted in groups too", async () => {
   mock.timers.tick(DAY);
   await ws.alarm();
   assert.equal(images(), 0);
-  assert.equal(count("yaynay_media"), 0);
-  assert.deepEqual([...stored].filter((key) => !key.includes("/blobs/")), []);
+  assert.equal(count("yaynay_media"), HAVN.posters.length); // the welcome batch's, not answered yet
+  assert.deepEqual([...stored].filter((key) => !key.includes("/blobs/") && !key.includes("/yaynay/welcome-compare/")), []);
   assertConsistent();
 });
 
@@ -202,7 +205,7 @@ test("a deploy or upload during a sweep keeps its files", async () => {
   await ws.alarm();
   assert.equal(reused.length, 50);
   for (const text of [...reused, "brand new", "uploading"]) assert.ok(await has(text), text);
-  assert.equal(count("blobs"), 53); // and welcome
+  assert.equal(count("blobs"), WELCOME + 52);
   assertConsistent();
 });
 
@@ -223,7 +226,7 @@ test("a sweep that fails or is cut off at any R2 call is finished by the retry",
     onDelete = () => {};
     open();
     await ws.alarm();
-    assert.equal(count("blobs"), 2); // welcome and shared
+    assert.equal(count("blobs"), WELCOME + 1); // and shared
     assertConsistent();
   }
 });
@@ -254,7 +257,7 @@ test("a deploy that reuses files while they are being deleted never loses one", 
     await api("apps/new", "DELETE");
     mock.timers.tick(DAY);
     await ws.alarm();
-    assert.equal(count("blobs"), 1); // welcome
+    assert.equal(count("blobs"), WELCOME);
     assertConsistent();
   }
   assert.ok(duringDelete > 0);

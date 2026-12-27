@@ -1,8 +1,7 @@
 import XCTest
 
 /// The Yay/Nay tab against a real Slipway server (scripts/ios-e2e.sh pushes a card with scripts/ios-e2e/clip.mp4, then
-/// one with an image): the card's video loads and plays, behind the same session token as everything else, and the
-/// image opens full screen to zoom in.
+/// Havn's posters). Play a video, compare two images, pick one, then zoom into the next card.
 final class YayNayTests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -54,11 +53,23 @@ final class YayNayTests: XCTestCase {
     func testZoomingAnImage() throws {
         app.launch()
         openYayNay()
-        let question = app.staticTexts["Is the icon sharp?"]
-        if !question.waitForExistence(timeout: 20), app.staticTexts["Does this clip land?"].exists { app.buttons["Maybe"].tap() }
+        let compare = app.staticTexts["Which poster belongs on the pier?"]
+        XCTAssertTrue(compare.waitForExistence(timeout: 20))
+        let inspect = app.buttons["inspectOption-moon"]
+        XCTAssertTrue(inspect.waitForExistence(timeout: 10))
+        inspect.tap()
+        XCTAssertTrue(app.navigationBars["After dark"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["zoomedImage"].waitForExistence(timeout: 10))
+        snap("yaynay-inspect")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(app.buttons["pickOption-sun"].waitForExistence(timeout: 5))
+        snap("yaynay-compare")
+        app.buttons["pickOption-moon"].tap()
+        let question = app.staticTexts["Is the boarding time easy to spot?"]
         XCTAssertTrue(question.waitForExistence(timeout: 10), "the pushed card shows")
         let image = app.descendants(matching: .any)["zoomImage"]
         XCTAssertTrue(image.waitForExistence(timeout: 20), "the image loads")
+        snap("yaynay-boarding")
         image.tap()
 
         let zoomed = app.descendants(matching: .any)["zoomedImage"]

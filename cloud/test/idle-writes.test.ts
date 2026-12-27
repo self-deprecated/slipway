@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
+import { HAVN } from "../src/site-assets.ts";
+import { transactionSync } from "./transaction.ts";
 
 // Newer than this package's Node types.
 const { registerHooks } = (process as any).getBuiltinModule("node:module");
@@ -37,7 +39,7 @@ beforeEach(() => {
     BLOBS: { put: async (key: string) => void puts.push(key), delete: async () => {}, list: async () => ({ objects: [] }) },
     DIRECTORY: { idFromName: String, get: () => ({ fetch: async (_url: string, init: any) => (registered.push(JSON.parse(init.body)), Response.json({ ok: true })) }) },
   };
-  ws = new WorkspaceDO({ storage: { sql: { exec }, setAlarm: async () => {} }, waitUntil: () => {}, getWebSockets: () => [] }, env);
+  ws = new WorkspaceDO({ storage: { sql: { exec }, transactionSync: transactionSync(db), setAlarm: async () => {} }, waitUntil: () => {}, getWebSockets: () => [] }, env);
 });
 
 const written = () => db.prepare("SELECT total_changes() AS c").get().c;
@@ -74,7 +76,7 @@ test("a changed slug is stored once", async () => {
 test("two requests at once set a new workspace up once", async () => {
   await Promise.all([api("version"), api("apps")]);
   assert.deepEqual(meta(), { workspaceId: "user:1", slug: "abcd1234", seeded: "1" });
-  assert.equal(puts.length, 1);
+  assert.equal(puts.length, HAVN.site.length + HAVN.posters.length);
   assert.equal(count("releases"), 1);
   assert.equal(count("yaynay_cards"), 1);
 });

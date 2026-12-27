@@ -184,7 +184,7 @@ private struct RegularRootView: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2)
                                 .background(Color.accentColor, in: Capsule())
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Harbor.onAccent)
                         }
                     }
                     .tag(SidebarItem.yaynay)
@@ -202,7 +202,7 @@ private struct RegularRootView: View {
                     }
                 }
 
-                Section("Apps") {
+                Section("Previews") {
                     if let error = model.error {
                         Label(error, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
@@ -220,13 +220,17 @@ private struct RegularRootView: View {
                             .foregroundStyle(.secondary)
                     }
                     ForEach(model.inbox) { entry in
-                        InboxRow(entry: entry, host: model.servers.count > 1 ? Server(url: entry.server).host : nil)
+                        InboxRow(entry: entry, host: model.servers.count > 1 ? Server(url: entry.server).host : nil, sidebar: true)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("preview-\(entry.name)")
                             .tag(SidebarItem.app(server: entry.server, name: entry.name))
                             .contextMenu { InboxRowMenu(entry: entry) }
                     }
                 }
             }
             .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .background(Harbor.canvas)
             .refreshable { await model.refresh() }
             .navigationTitle("Slipway")
             .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
@@ -254,16 +258,7 @@ private struct RegularRootView: View {
                 } else if model.servers.isEmpty {
                     NoServersView(addingServer: $addingServer)
                 } else {
-                    ContentUnavailableView {
-                        Label("Select an app", systemImage: "sailboat")
-                    } description: {
-                        Text("Choose an app from the sidebar to view or mark up.")
-                    } actions: {
-                        if model.waitingCards > 0 {
-                            Button("Open Yay/Nay (\(model.waitingCards))") { model.tab = .yaynay }
-                                .buttonStyle(.borderedProminent)
-                        }
-                    }
+                    WorkspaceOverview()
                 }
             }
         }
@@ -283,21 +278,92 @@ private struct RegularRootView: View {
     }
 }
 
+/// iPad opens on the work that needs a decision. A preview is loaded only after the user picks it.
+private struct WorkspaceOverview: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HarborHeader(subtitle: model.inboxSummary, height: 258)
+                let pending = model.inbox.filter { $0.unseen || $0.notes.draft > 0 }
+                if !model.inbox.isEmpty {
+                    sectionTitle(pending.isEmpty ? "Latest previews" : "Next to review")
+                    VStack(spacing: 12) {
+                        ForEach((pending.isEmpty ? model.inbox : pending).prefix(4)) { entry in
+                            Button {
+                                model.open(entry.name, server: entry.server, path: entry.release.path)
+                            } label: {
+                                HStack(spacing: 18) {
+                                    InboxRow(entry: entry, host: model.servers.count > 1 ? Server(url: entry.server).label : nil)
+                                    Image(systemName: "arrow.up.right").font(.title3.weight(.medium)).foregroundStyle(.tint)
+                                }
+                                .padding(22)
+                                .paper()
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } else if model.loaded {
+                    ContentUnavailableView("Ready for your first preview", systemImage: "tray",
+                                           description: Text("Ask your agent to run `slipway deploy` in your project."))
+                }
+                if model.waitingCards > 0 {
+                    Button { model.tab = .yaynay } label: {
+                        HStack {
+                            Label("Yay/Nay", systemImage: "hand.thumbsup")
+                            Spacer()
+                            Text(model.waitingCards == 1 ? "1 decision" : "\(model.waitingCards) decisions")
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.headline)
+                        .padding(22)
+                        .paper()
+                    }
+                }
+                if !model.copyItems.isEmpty {
+                    sectionTitle("Recent copy")
+                    ForEach(model.copyItems.prefix(3)) { item in
+                        Button { model.openCopy(item.id, server: item.server) } label: {
+                            CopyRow(item: item).padding(20).paper()
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(32)
+            .frame(maxWidth: 710)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Harbor.canvas)
+        .refreshable { await model.refresh() }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title).font(.title2.bold()).foregroundStyle(Harbor.ink).padding(.top, 6)
+    }
+}
+
 /// Clerk's sign-in, or why there isn't one.
 private struct SignedOutView: View {
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         // Do NOT wrap AuthView in an outer ScrollView: ClerkKitUI's AuthView embeds its own NavigationStack +
         // ScrollView, and an outer ScrollView proposes an unbounded height that collapses AuthView to 0 pt.
+        GeometryReader { bounds in
+            signInContent(showHeader: bounds.size.height > 590 && verticalSizeClass != .compact)
+        }
+    }
+
+    private func signInContent(showHeader: Bool) -> some View {
         VStack(spacing: 16) {
-            Image(systemName: "sailboat").font(.system(size: 44)).foregroundStyle(.tint)
-            Text("Slipway").font(.largeTitle.bold())
-            Text("What your agents made, for you to look at.")
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal)
+            if showHeader {
+                HarborHeader(subtitle: "Review what your agents build.")
+                    .padding(.horizontal)
+            }
             switch model.signIn {
             case .clerk:
                 if Clerk.shared.isLoaded {
@@ -316,7 +382,7 @@ private struct SignedOutView: View {
                     .padding()
             }
         }
-        .padding(.top, sizeClass == .regular ? 64 : 40)
+        .padding(.top, sizeClass == .regular ? 48 : 12)
         .frame(maxWidth: sizeClass == .regular ? 460 : .infinity, maxHeight: .infinity, alignment: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

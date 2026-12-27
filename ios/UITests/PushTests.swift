@@ -12,7 +12,7 @@ final class PushTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-uiTestReset", "-uiTestToken", token, "-uiTestServer", server, "-uiTestPushKey", key, "-uiTestOpen", sealed]
         app.launch()
-        XCTAssertTrue(app.alerts["diagram: Pushed through the relay"].waitForExistence(timeout: 20), "CryptoKit opened what Node sealed")
+        XCTAssertTrue(app.alerts["Island Ferry: Pushed through the relay"].waitForExistence(timeout: 20), "CryptoKit opened what Node sealed")
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "11-push-opened"
         shot.lifetime = .keepAlways

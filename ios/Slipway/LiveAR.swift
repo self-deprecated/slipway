@@ -261,7 +261,7 @@ struct LiveARPanel: View {
                         .shadow(color: .black, radius: 2).allowsHitTesting(false)
                 } else if !scene.running {
                     Button("Start camera") { Task { await scene.start() } }
-                        .buttonStyle(.borderedProminent)
+                        .harborAction()
                 }
             }
             .overlay(alignment: .top) {
@@ -276,7 +276,7 @@ struct LiveARPanel: View {
                     HStack {
                         if !scene.hasLeft { Button("Set height") { scene.setHeight() } }
                         Button(scene.hasLeft ? "Mark right" : "Mark left") { scene.markCenter() }
-                            .buttonStyle(.borderedProminent)
+                            .harborAction()
                     }.buttonStyle(.bordered).padding(6).background(.regularMaterial, in: Capsule())
                 } else if scene.measured != nil {
                     ScrollView(.horizontal, showsIndicators: false) {

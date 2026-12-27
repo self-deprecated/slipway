@@ -1,5 +1,6 @@
 import * as copy from "../../src/copy-model.ts";
 import { DurableObject } from "cloudflare:workers";
+import { HAVN } from "./site-assets";
 import { base64Decode, randomBase64Url, randomHex, sealPush, sha256Hex } from "./crypto";
 import {
   BATCH_RE,
@@ -63,65 +64,7 @@ const CARD_INDEXES = [
 
 const isVideo = (file: string) => /\.(mp4|mov)$/.test(file);
 
-const WELCOME_HTML = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Welcome to Slipway</title>
-<style>
-  :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; --bg: #0f1117; --card: #191c26; --text: #f3f5fa; --muted: #98a2b3; --accent: #5b8cff; --line: #ffffff18; }
-  @media (prefers-color-scheme: light) { :root { --bg: #f6f7fb; --card: #ffffff; --text: #101828; --muted: #475467; --accent: #2563eb; --line: #00000014; } }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); min-height: 100dvh; padding: 24px 18px 40px; }
-  main { max-width: 520px; margin: 0 auto; display: grid; gap: 16px; }
-  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); font-size: 12px; font-weight: 700; width: fit-content; }
-  h1 { margin: 0; font-size: 28px; letter-spacing: -0.02em; line-height: 1.15; }
-  p { margin: 0; color: var(--muted); line-height: 1.5; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; display: grid; gap: 10px; }
-  .card h2 { margin: 0; font-size: 16px; }
-  .cta { appearance: none; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font: inherit; font-weight: 650; padding: 13px 16px; cursor: pointer; }
-  .b .hero { border: 2px solid var(--accent); background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 18%, var(--card)), var(--card)); }
-  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
-  .stat b { display: block; font-size: 20px; }
-  .stat span { font-size: 12px; color: var(--muted); }
-</style>
-</head>
-<body>
-<main id="root">
-  <span class="pill" id="badge">Slipway Preview</span>
-  <section class="card hero" id="hero-card">
-    <h1 id="headline">Review agent mockups on your phone.</h1>
-    <p id="subhead">Turn on <strong>Markup</strong> below, tap any element on this page, and speak or type what should change.</p>
-    <button class="cta" id="primary-cta" type="button">Try tapping me in Markup mode</button>
-  </section>
-  <section class="row">
-    <div class="stat" id="stat-speed"><b>&lt; 2s</b><span>Diff deploy</span></div>
-    <div class="stat" id="stat-voice"><b>Voice</b><span>Point &amp; speak</span></div>
-  </section>
-  <section class="card" id="next-steps">
-    <h2>Deploy your own</h2>
-    <p>Run <code>slipway login</code> on your laptop, then <code>slipway deploy dist</code> to push any static mockup here.</p>
-  </section>
-</main>
-<script>
-  const v = new URLSearchParams(location.search).get("variant");
-  if (v === "b") {
-    document.body.classList.add("b");
-    document.getElementById("badge").textContent = "Variant B · Bold";
-    document.getElementById("headline").textContent = "Point, speak, ship.";
-    document.getElementById("subhead").textContent = "Higher-contrast accent hero designed for fast glanceable decisions.";
-  } else if (v === "a") {
-    document.getElementById("badge").textContent = "Variant A · Clean";
-  }
-  document.getElementById("primary-cta").addEventListener("click", (e) => {
-    e.target.textContent = "Tapped! Now try Markup mode below";
-  });
-</script>
-</body>
-</html>
-`;
+const WELCOME_BATCH = "welcome-compare";
 
 type CallerCtx = {
   workspaceId: string;
@@ -296,82 +239,70 @@ export class WorkspaceDO extends DurableObject<Env> {
     return `https://${this.env.API_DOMAIN}`;
   }
 
+  private seeding?: Promise<void>;
+
   private async ensureSeeded(wsId: string, wsSlug: string) {
     // Runs on every API request: write only what changed.
     if (this.getMeta("workspaceId") !== wsId) this.setMeta("workspaceId", wsId);
     if (this.getMeta("slug") !== wsSlug) this.setMeta("slug", wsSlug);
     if (this.getMeta("seeded")) return;
-    this.setMeta("seeded", "1");
-    // Seed a welcome static preview + a sample comparison Yay/Nay card so first sign-in & App Review have live content.
-    const htmlBytes = new TextEncoder().encode(WELCOME_HTML);
-    const sha = await sha256Hex(htmlBytes);
-    await this.env.BLOBS.put(this.blobKey(wsId, sha), htmlBytes, {
-      httpMetadata: { contentType: "text/html; charset=utf-8" },
-    });
+    // Inbox and Yay/Nay can arrive together on first launch. Share the upload and retry after a failed write.
+    this.seeding ??= this.seedWelcome(wsId).finally(() => { this.seeding = undefined; });
+    await this.seeding;
+  }
+
+  private async seedWelcome(wsId: string) {
+    await Promise.all([
+      ...HAVN.site.map(asset => this.env.BLOBS.put(this.blobKey(wsId, asset.sha256), base64Decode(asset.base64), {
+        httpMetadata: { contentType: contentTypeFor(asset.path) },
+      })),
+      ...HAVN.posters.map(asset => this.env.BLOBS.put(this.yaynayMediaKey(wsId, WELCOME_BATCH, asset.file), base64Decode(asset.base64), {
+        httpMetadata: { contentType: "image/webp" },
+      })),
+    ]);
+
     const now = new Date();
     const nowIso = now.toISOString();
     const releaseId = `${releaseStamp(now.getTime())}-${randomHex(2)}`;
-    this.sql.exec("INSERT OR IGNORE INTO blobs (sha256, size, created_at) VALUES (?, ?, ?)", sha, htmlBytes.length, now.getTime());
-    this.sql.exec(
-      "INSERT OR IGNORE INTO apps (name, current_release, created_by, token_id, access, expires_at, updated_at) VALUES (?, ?, ?, ?, 'workspace', NULL, ?)",
-      "welcome",
-      releaseId,
-      "slipway",
-      "system",
-      nowIso,
-    );
     const meta: ReleaseMeta = {
-      message: "Interactive sample mockup — try Markup mode or compare variants in Yay/Nay",
-      agent: "slipway",
+      message: "Try Markup on the ferry ticket button. What would you change?",
+      agent: "Slipway",
       by: "system",
       path: "/",
     };
-    this.sql.exec(
-      "INSERT OR IGNORE INTO releases (app, id, created_at, meta_json, total_bytes) VALUES (?, ?, ?, ?, ?)",
-      "welcome",
-      releaseId,
-      nowIso,
-      JSON.stringify(meta),
-      htmlBytes.length,
-    );
-    this.sql.exec(
-      "INSERT OR IGNORE INTO release_files (app, release_id, path, sha256, size) VALUES (?, ?, '/index.html', ?, ?)",
-      "welcome",
-      releaseId,
-      sha,
-      htmlBytes.length,
-    );
-
-    const previewBase = this.appUrl("welcome", wsSlug);
-    const card: Card = {
-      id: randomHex(4),
-      ref: "welcome-hero",
-      channel: "welcome",
-      stage: "preview",
-      question: "Which hero direction feels stronger?",
-      kind: "compare",
-      title: "Sample comparison card",
-      hook: "Tap either option to inspect the live page, or pick a winner right here.",
-      media: [],
-      options: [
-        { id: "a", label: "Variant A · Clean", description: "Calm neutral surface", url: `${previewBase}/?variant=a`, app: "welcome", path: "/?variant=a" },
-        { id: "b", label: "Variant B · Bold", description: "Accent border + gradient", url: `${previewBase}/?variant=b`, app: "welcome", path: "/?variant=b" },
-      ],
-      reasons: ["too busy", "low contrast", "copy needs work"],
-      created: nowIso,
-    };
-    this.sql.exec(
-      "INSERT OR IGNORE INTO yaynay_batches (batch, created_at, updated_at, sent_at, finished_at, media_purged) VALUES (?, ?, ?, NULL, NULL, 0)",
-      "welcome-compare",
-      nowIso,
-      nowIso,
-    );
-    this.sql.exec(
-      "INSERT OR IGNORE INTO yaynay_cards (batch, id, seq, card_json, verdict_json) VALUES (?, ?, 0, ?, NULL)",
-      "welcome-compare",
-      card.id,
-      JSON.stringify(card),
-    );
+    const card: Card = { ...HAVN.card, id: randomHex(4), created: nowIso };
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec(
+        "INSERT INTO apps (name, current_release, created_by, token_id, access, expires_at, updated_at) VALUES ('welcome', ?, 'slipway', 'system', 'workspace', NULL, ?)",
+        releaseId, nowIso,
+      );
+      this.sql.exec(
+        "INSERT INTO releases (app, id, created_at, meta_json, total_bytes) VALUES ('welcome', ?, ?, ?, ?)",
+        releaseId, nowIso, JSON.stringify(meta), HAVN.site.reduce((sum, file) => sum + file.size, 0),
+      );
+      for (const asset of HAVN.site) {
+        this.sql.exec("INSERT OR IGNORE INTO blobs (sha256, size, created_at) VALUES (?, ?, ?)", asset.sha256, asset.size, now.getTime());
+        this.sql.exec(
+          "INSERT INTO release_files (app, release_id, path, sha256, size) VALUES ('welcome', ?, ?, ?, ?)",
+          releaseId, asset.path, asset.sha256, asset.size,
+        );
+      }
+      this.sql.exec(
+        "INSERT INTO yaynay_batches (batch, created_at, updated_at, sent_at, finished_at, media_purged) VALUES (?, ?, ?, NULL, NULL, 0)",
+        WELCOME_BATCH, nowIso, nowIso,
+      );
+      for (const poster of HAVN.posters) {
+        this.sql.exec(
+          "INSERT INTO yaynay_media (batch, file, content_type, size) VALUES (?, ?, 'image/webp', ?)",
+          WELCOME_BATCH, poster.file, poster.size,
+        );
+      }
+      this.sql.exec(
+        "INSERT INTO yaynay_cards (batch, id, seq, card_json, verdict_json) VALUES (?, ?, 0, ?, NULL)",
+        WELCOME_BATCH, card.id, JSON.stringify(card),
+      );
+      this.setMeta("seeded", "1");
+    });
   }
 
   private scheduleNextAlarm() {

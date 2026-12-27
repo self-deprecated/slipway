@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Evening ferry · Havn</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="mark.svg">
+</head>
+<body>
+  <header>
+    <a class="brand" href="index.html">HAVN</a>
+    <a href="pass.html">My tickets ↗</a>
+  </header>
+  <img id="crossing" class="hero" src="sunset.webp" alt="Ferry sailing past the lighthouse on Hven">
+  <main>
+    <p class="eyebrow">Evening ferry &nbsp; / &nbsp; Friday 18 June</p>
+    <h1 id="route">Copenhagen to <i>Hven</i></h1>
+    <section class="ticket" aria-label="Crossing details">
+      <div class="times" id="departure">
+        <div><b>18:40</b><small>Pier 3</small></div>
+        <em>1 h 30 min</em>
+        <div><b>20:10</b><small>Bäckviken</small></div>
+      </div>
+      <div class="row"><span>1 adult · One way</span><strong>180 kr</strong></div>
+    </section>
+    <button class="primary" id="book" type="button" aria-expanded="false">Choose tickets</button>
+    <section id="travelers" hidden>
+      <label>Adults <select id="adults"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+      <p class="row">Total <strong id="price" aria-live="polite">180 kr</strong></p>
+      <p>Preview only. No tickets will be issued.</p>
+    </section>
+    <p class="muted" style="text-align:center">Bikes travel free on this crossing</p>
+    <section class="return">
+      <img src="crossing.webp" alt="The night ferry in moonlight">
+      <div>
+        <p class="eyebrow">On the way back</p>
+        <h2>Stay for the <i>sunset</i></h2>
+        <p>The last boat leaves Hven at 23:00 on Fridays. Be at the pier by 22:50.</p>
+        <a href="pass.html">Open return ticket ↗</a>
+      </div>
+    </section>
+    <section aria-label="Before you board">
+      <details>
+        <summary>Where do I board?</summary>
+        <p>Look for the orange flags at Pier 3 in Copenhagen. Boarding closes ten minutes before departure.</p>
+      </details>
+      <details>
+        <summary>Can I bring a bike?</summary>
+        <p>Yes. Wheel it aboard and use the racks on the lower deck. See the <a href="map.html">island cycle route</a>.</p>
+      </details>
+    </section>
+    <script>
+      const book = document.querySelector('#book');
+      const panel = document.querySelector('#travelers');
+      book.setAttribute('aria-controls', panel.id);
+      book.onclick = () => {
+        panel.hidden = !panel.hidden;
+        book.setAttribute('aria-expanded', String(!panel.hidden));
+        book.textContent = panel.hidden ? 'Choose tickets' : 'Close ticket options';
+      };
+      document.querySelector('#adults').onchange = e => {
+        document.querySelector('#price').textContent = 180 * e.target.value + ' kr';
+      };
+    </script>
+  </main>
+  <nav aria-label="More from Havn">
+    <a href="index.html">Book tickets</a>
+    <a href="map.html">Island map</a>
+    <a href="alerts.html">Trip alerts</a>
+  </nav>
+</body>
+</html>

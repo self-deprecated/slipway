@@ -11,6 +11,7 @@ ignore:
   - test/
   - node_modules/
   - dist/
+  - ios/build/
   - docs/assets/
   - skill/
   - cloud/

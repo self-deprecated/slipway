@@ -33,13 +33,10 @@ struct NotesView: View {
                 if !drafts.isEmpty {
                     Section {
                         ForEach(drafts) { note in
-                            Button {
+                            NoteRow(server: server, app: app, note: note) {
                                 editText = note.text
                                 editing = note
-                            } label: {
-                                NoteRow(server: server, app: app, note: note)
                             }
-                            .buttonStyle(.plain)
                             .contextMenu {
                                 Button {
                                     editText = note.text
@@ -60,9 +57,12 @@ struct NotesView: View {
                         }
                     } header: {
                         Text("Drafts")
-                    } footer: {
-                        Text("Only you can see these until you send them.")
                     }
+                    Label("Only you can see drafts.", systemImage: "lock")
+                        .font(.footnote)
+                        .foregroundStyle(Harbor.muted)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                 }
                 if !sent.isEmpty {
                     Section("Waiting for the agent") {
@@ -71,20 +71,24 @@ struct NotesView: View {
                 }
                 if !done.isEmpty {
                     Section("Done") {
-                        ForEach(done) { NoteRow(server: server, app: app, note: $0).opacity(0.6) }
+                        ForEach(done) { NoteRow(server: server, app: app, note: $0) }
                     }
                 }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Harbor.canvas)
             .safeAreaInset(edge: .bottom) {
                 if !drafts.isEmpty {
                     Button { Task { await send() } } label: {
-                        Text("Send updates (\(drafts.count))").frame(maxWidth: .infinity)
+                        Label("Send updates (\(drafts.count))", systemImage: "arrow.up")
+                            .fontWeight(.semibold).frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .harborAction()
                     .controlSize(.large)
                     .disabled(sending)
                     .padding()
-                    .background(.bar)
+                    .background(Harbor.canvas)
                     .accessibilityIdentifier("sendUpdates")
                 }
             }
@@ -109,7 +113,7 @@ struct NotesView: View {
                 Button("Copy command") { UIPasteboard.general.string = command }
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("Tell your agent to run: \(command)")
+                Text("Your agent can collect these notes with \(command).")
             }
         }
     }
@@ -154,49 +158,122 @@ private struct NoteRow: View {
     let server: String
     let app: String
     let note: Note
+    var onEdit: (() -> Void)?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            if note.image {
-                NoteImage(server: server, app: app, note: note)
-                    .frame(width: 76, height: 60)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+        VStack(alignment: .leading, spacing: 12) {
+            if note.image { NoteImage(server: server, app: app, note: note) }
+            if let onEdit {
+                Button(action: onEdit) { detail }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Edit draft")
+            } else {
+                detail
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(note.text).font(.body)
-                if let target = note.target {
-                    Text(target.text.flatMap { $0.isEmpty ? nil : $0 } ?? target.selector)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+        }
+        .padding(14)
+        .paper()
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+        .listRowBackground(Color.clear)
+    }
+
+    private var detail: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(note.target?.selector ?? "Whole page")
+                    .font(.footnote.monospaced().weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                if onEdit != nil {
+                    Image(systemName: "pencil").font(.footnote).foregroundStyle(Harbor.muted)
+                        .accessibilityHidden(true)
                 }
-                Text("\(note.path) · \(ago(note.created))").font(.caption2.monospaced()).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
+            if !note.image, let text = note.target?.text, !text.isEmpty {
+                Text(text).font(.footnote).lineLimit(2).foregroundStyle(Harbor.muted)
+            }
+            Text(note.text).font(.body).foregroundStyle(Harbor.ink).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Text(note.path).lineLimit(1).truncationMode(.middle)
+                if let viewport = note.target?.viewport {
+                    Text("·  \(viewport.width, specifier: "%.0f") × \(viewport.height, specifier: "%.0f")")
+                        .monospacedDigit().layoutPriority(1)
+                }
+                Spacer(minLength: 0)
+                Text(ago(note.created))
+            }
+            .font(.caption).foregroundStyle(Harbor.muted)
         }
         .contentShape(Rectangle())
     }
 }
 
-/// A note's screenshot around its element, fetched with the account's token.
+/// Show the whole outlined target in the crop. A tap opens the original screenshot with pinch and double-tap zoom.
 private struct NoteImage: View {
     let server: String
     let app: String
     let note: Note
     @Environment(AppModel.self) private var model
-    @State private var image: UIImage?
+    @State private var original: Data?
+    @State private var preview: UIImage?
+    @State private var showingImage = false
+    @State private var failed = false
 
     var body: some View {
-        ZStack {
-            Color.secondary.opacity(0.12)
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill()
+        Group {
+            if let preview, let original {
+                Button { showingImage = true } label: {
+                    Image(uiImage: preview)
+                        .resizable().scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(alignment: .bottomTrailing) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.caption2.bold()).padding(6)
+                                .foregroundStyle(.white).background(.black.opacity(0.55), in: Circle())
+                                .padding(6)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: 178)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("View full screenshot")
+                .accessibilityHint(note.target?.text ?? note.target?.selector ?? note.path)
+                .fullScreenCover(isPresented: $showingImage) {
+                    if let image = UIImage(data: original) {
+                        ZoomableImage(image: image).ignoresSafeArea()
+                            .overlay(alignment: .topTrailing) {
+                                Button { showingImage = false } label: {
+                                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                                        .foregroundStyle(.white).background(.black.opacity(0.65), in: Circle())
+                                }
+                                .accessibilityLabel("Close screenshot")
+                                .keyboardShortcut(.cancelAction)
+                                .padding()
+                            }
+                    }
+                }
+            } else if failed {
+                Button("Retry screenshot") { Task { await load() } }.buttonStyle(.borderless)
+            } else {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
             }
         }
-        .task(id: note.id) {
-            guard image == nil, let data = try? await model.backend(server)?.noteImage(app, id: note.id), let full = UIImage(data: data) else { return }
-            image = note.target.map { full.around($0) } ?? full
+        .task(id: note.id) { await load() }
+    }
+
+    private func load() async {
+        guard original == nil else { return }
+        failed = false
+        guard let data = try? await model.backend(server)?.noteImage(app, id: note.id),
+              let full = UIImage(data: data) else {
+            if !Task.isCancelled { failed = true }
+            return
         }
+        let crop = note.target.map { full.around($0) } ?? full
+        preview = await crop.byPreparingThumbnail(ofSize: CGSize(width: 1080, height: 534)) ?? crop
+        original = data
     }
 }
 

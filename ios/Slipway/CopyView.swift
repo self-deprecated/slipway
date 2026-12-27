@@ -15,17 +15,29 @@ struct CopyListView: View {
     var body: some View {
         List {
             ForEach(model.copyItems) { item in
-                NavigationLink(value: item.route) {
+                Button {
+                    model.openCopy(item.id, server: item.server)
+                } label: {
                     CopyRow(item: item, host: model.servers.count > 1 ? Server(url: item.server).host : nil)
+                        .padding(18)
+                        .paper()
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("copyRow-\(item.id)")
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                .listRowBackground(Color.clear)
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Harbor.canvas)
         .overlay {
             if model.copyItems.isEmpty {
                 ContentUnavailableView {
-                    Label("No copy yet", systemImage: "text.quote")
+                    Label("Review a draft", systemImage: "text.quote")
                 } description: {
-                    Text("When an agent drafts a post with slipway copy new, it shows up here for you to mark up.")
+                    Text("Ask your agent to send a draft with `slipway copy new`. Select words to comment or suggest a rewrite.")
                 }
             }
         }
@@ -47,9 +59,9 @@ struct CopyRow: View {
                     if item.unseen {
                         Circle().fill(.tint).frame(width: 8, height: 8).accessibilityLabel("New revision")
                     }
-                    Text(item.title).font(.body.weight(item.unseen ? .semibold : .regular)).lineLimit(1)
+                    Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(Harbor.ink).lineLimit(2)
                 }
-                Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                Text(subtitle).font(.caption).foregroundStyle(Harbor.muted).lineLimit(2)
             }
             Spacer(minLength: 0)
             if item.approved != nil {
@@ -102,6 +114,7 @@ enum CopyComposing: Equatable {
 
 struct CopyItemView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var widthClass
     @State private var editor: CopyEditor
     @State private var composing: CopyComposing?
     @State private var comment = ""
@@ -120,36 +133,56 @@ struct CopyItemView: View {
         _editor = State(initialValue: CopyEditor(route: route, backend: backend))
     }
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let error = editor.error {
-                    Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.red)
-                }
-                if editor.gone {
-                    ContentUnavailableView("This copy was removed", systemImage: "trash")
-                } else if let item = editor.item {
-                    revisionLine(item)
-                    CopyPostCard(item: item, editor: editor, media: { CopyMediaView(route: editor.route, files: item.media, backend: model.backend(editor.route.server)) }) {
-                        textView(item)
-                    }
-                    if editor.editing && !editor.chips.isEmpty { writtenInList }
-                    notesSection(item)
-                    if let round = item.round { roundSection(round) }
-                } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
-                }
+    // On iPad the explanation can sit directly below the post alongside the other review tools.
+    // The compact layout keeps it pinned above the keyboard so it stays within reach.
+    private var inlineChange: CopyChange? {
+        guard widthClass == .regular, case let .change(change) = composing else { return nil }
+        return change
+    }
+
+    private var post: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let error = editor.error {
+                Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.red)
             }
-            .padding(.horizontal)
-            .padding(.top, 8)
-            .padding(.bottom, 24)
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity)
+            if editor.gone {
+                ContentUnavailableView("This copy was removed", systemImage: "trash")
+            } else if let item = editor.item {
+                revisionLine(item)
+                CopyPostCard(item: item, editor: editor, media: { CopyMediaView(route: editor.route, files: item.media, backend: model.backend(editor.route.server)) }) {
+                    textView(item)
+                }
+                if editor.editing && !editor.chips.isEmpty { writtenInList }
+                if let change = inlineChange {
+                    VStack(alignment: .leading, spacing: 12) { changePanel(change) }
+                        .padding(18)
+                        .paper()
+                        .id("changeDetails")
+                }
+                if composing == nil || inlineChange != nil { notesSection(item) }
+                if let round = item.round { roundSection(round) }
+            } else {
+                ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.top, 8)
+        .padding(.bottom, 24)
+        .frame(maxWidth: 680)
+        .frame(maxWidth: .infinity)
+    }
+
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView { post }
+                .onChange(of: inlineChange) {
+                    if inlineChange != nil { reader.scrollTo("changeDetails") }
+                }
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(Harbor.canvas)
         .safeAreaInset(edge: .bottom) {
-            if let composing, editor.item != nil, !editor.gone {
+            if let composing, inlineChange == nil, editor.item != nil, !editor.gone {
                 composer(composing)
             } else if editor.item != nil, !editor.gone {
                 dock
@@ -179,6 +212,9 @@ struct CopyItemView: View {
         .background { keys }
         .task { await editor.load() }
         .task { await editor.follow() }
+        .onChange(of: editor.showChanges) {
+            if !editor.showChanges, case .change = composing { closeComposer() }
+        }
         .onChange(of: editor.item?.seen) { Task { await model.refreshCopy() } }
         .onChange(of: editor.item?.shape) { Task { await model.refreshCopy() } }
     }
@@ -187,17 +223,31 @@ struct CopyItemView: View {
 
     private func revisionLine(_ item: CopyItem) -> some View {
         let rev = editor.shown ?? item.latest
-        let who = rev.byAgent ? "the agent" : rev.restored != nil ? "you (restored)" : "you"
-        return VStack(alignment: .leading, spacing: 4) {
-            Text("Revision \(rev.n) of \(item.latest.n) · by \(who) · \(ago(rev.at))")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.secondary)
+        let who = rev.byAgent ? "Agent" : rev.restored != nil ? "Restored by you" : "You"
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("Revision \(rev.n) of \(item.latest.n)")
+                        .font(.subheadline.bold()).foregroundStyle(Color.accentColor)
+                    Text("\(who) · \(ago(rev.at))").font(.caption).foregroundStyle(Harbor.muted)
+                }
+                Spacer(minLength: 0)
+                if rev.n > 1 && !editor.editing && !editor.playing && editor.shownText == rev.text {
+                    Button { editor.showChanges.toggle() } label: {
+                        Label(editor.showChanges ? "Clean" : "Changes", systemImage: editor.showChanges ? "doc.plaintext" : "highlighter")
+                            .font(.footnote.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }
+                    .accessibilityLabel(editor.showChanges ? "Hide changes" : "Show changes")
+                    .accessibilityIdentifier("toggleChanges")
+                }
+            }
             if let summary = rev.summary, !summary.isEmpty {
-                Text(summary).font(.subheadline)
+                Text(summary).font(.headline).foregroundStyle(Harbor.ink)
+                    .accessibilityIdentifier("copyRevision")
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("copyRevision")
+        .padding(.horizontal, 4)
     }
 
     private func textView(_ item: CopyItem) -> some View {
@@ -237,7 +287,9 @@ struct CopyItemView: View {
 
     private func notesSection(_ item: CopyItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("On the whole post").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            if editor.canMark || !editor.notes.isEmpty || !editor.lostComments.isEmpty {
+                Text("Feedback").font(.headline).foregroundStyle(Harbor.ink)
+            }
             ForEach(editor.notes) { note in
                 markRow(icon: "text.alignleft", text: note.text, id: note.id)
             }
@@ -249,7 +301,7 @@ struct CopyItemView: View {
                     Text("The text changed under your comment, so it's here instead.").font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {
-                    TextField("A note on the whole post…", text: $newNote, axis: .vertical)
+                    TextField("Suggest a change to the post", text: $newNote, axis: .vertical)
                         .focused($noteFocused)
                         .submitLabel(.done)
                         .onSubmit(addNote)
@@ -257,22 +309,25 @@ struct CopyItemView: View {
                     Button("Add", action: addNote)
                         .disabled(newNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                .padding(10)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .paper(radius: 15)
                 if newNote.isEmpty { quickNotes }
             }
         }
     }
 
     private var quickNotes: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack {
-                ForEach(["Shorter", "Punchier", "Less salesy", "Plainer words"], id: \.self) { quick in
-                    Button(quick) { mark { editor.addNote(quick) } }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.small)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 8)], spacing: 6) {
+            ForEach(["Shorter", "Punchier", "Less salesy", "Plainer words"], id: \.self) { quick in
+                Button { mark { editor.addNote(quick) } } label: {
+                    Label(quick, systemImage: "plus")
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 35)
                 }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
             }
         }
     }
@@ -313,9 +368,12 @@ struct CopyItemView: View {
             let dock = editor.dock(now: context.date)
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Circle().fill(color(dock.tone)).frame(width: 9, height: 9)
+                    Image(systemName: dock.tone == .bad ? "exclamationmark.triangle.fill" : dock.tone == .ok ? "checkmark.circle.fill" : "circle.dotted")
+                        .font(.headline)
+                        .foregroundStyle(color(dock.tone))
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(dock.what).font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1)
+                        Text(dock.what).font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(2)
                         if !dock.detail.isEmpty {
                             Text(dock.detail).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                         }
@@ -337,9 +395,9 @@ struct CopyItemView: View {
                     .frame(height: 3)
                 }
             }
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.08)))
-            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .paper(radius: 20)
+            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
             .frame(maxWidth: 680)
@@ -349,7 +407,7 @@ struct CopyItemView: View {
     @ViewBuilder private func dockButton(_ button: CopyDock.Button) -> some View {
         let b = Button(button.label) { Task { await perform(button.action) } }
         Group {
-            if button.prominent { b.buttonStyle(.borderedProminent) } else { b.buttonStyle(.bordered) }
+            if button.prominent { b.harborAction() } else { b.buttonStyle(.bordered) }
         }
         .modifier(DockShortcut(action: button.action))
         .accessibilityHint(button.action == .approve ? "Hands the final text back to the agent. Nothing is published." : "")
@@ -488,9 +546,8 @@ struct CopyItemView: View {
             if case let .change(change) = what { changePanel(change) } else { commentPanel(what) }
         }
         .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.08)))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .paper(radius: 20)
+        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
         .frame(maxWidth: 680)
@@ -530,7 +587,7 @@ struct CopyItemView: View {
                 .onSubmit { saveComment() }
                 .accessibilityIdentifier("copyMarkField")
             Button("Save") { saveComment() }
-                .buttonStyle(.borderedProminent)
+                .harborAction()
                 .disabled(comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityIdentifier("copySaveMark")
         }
@@ -570,9 +627,9 @@ struct CopyItemView: View {
     @ViewBuilder private func changePanel(_ change: CopyChange) -> some View {
         let trim = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
         HStack(alignment: .firstTextBaseline) {
-            Text(change.chip.map { "Your comment “\(clip($0, 60))” became" } ?? "The agent changed")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+            Text(change.chip.map { "From your comment “\(clip($0, 60))”" } ?? "Why this changed")
+                .font(.headline)
+                .foregroundStyle(Harbor.ink)
             Spacer()
             Button { closeComposer() } label: { Image(systemName: "xmark.circle.fill") }
                 .foregroundStyle(.secondary)
@@ -580,13 +637,13 @@ struct CopyItemView: View {
                 .accessibilityLabel("Close")
         }
         let cut = trim(change.del), new = trim(change.ins)
-        Group {
-            if !cut.isEmpty && !new.isEmpty {
-                Text(clip(cut, 120)).strikethrough().foregroundStyle(.red) + Text("  →  ").foregroundStyle(.secondary) + Text(clip(new, 160))
-            } else if !cut.isEmpty {
-                Text("Cut: ").foregroundStyle(.secondary) + Text(clip(cut, 160)).strikethrough().foregroundStyle(.red)
-            } else {
-                Text(clip(new, 200))
+        VStack(alignment: .leading, spacing: 5) {
+            if !cut.isEmpty {
+                Label { Text(clip(cut, 120)).strikethrough() } icon: { Image(systemName: "minus") }
+                    .foregroundStyle(Harbor.coral)
+            }
+            if !new.isEmpty {
+                Label(clip(new, 160), systemImage: "plus").foregroundStyle(Harbor.mint)
             }
         }
         .font(.subheadline)
@@ -598,14 +655,14 @@ struct CopyItemView: View {
         let live = editor.canEdit && editor.isLatest && editor.text == editor.shown?.text
         HStack {
             if live, !change.del.isEmpty || !change.ins.isEmpty {
-                Button("Put the old words back", systemImage: "arrow.uturn.backward") {
+                Button("Revert", systemImage: "arrow.uturn.backward") {
                     editor.putBack(change)
                     closeComposer()
                 }
                 .accessibilityIdentifier("copyPutBack")
             }
             if editor.canMark, editor.text == editor.shown?.text, let place, !new.isEmpty {
-                Button("Comment on it", systemImage: "text.bubble") {
+                Button("Comment", systemImage: "text.bubble") {
                     compose(.words(place ..< place + change.ins.utf16Count))
                 }
             }
@@ -659,8 +716,8 @@ struct CopyPostCard<Media: View, Body: View>: View {
             if !item.media.isEmpty { media() }
             footer
         }
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .padding(18)
+        .paper()
     }
 
     private var author: String { item.author ?? "You" }
@@ -671,10 +728,10 @@ struct CopyPostCard<Media: View, Body: View>: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 44, height: 44)
-                .background(Color.accentColor.gradient, in: Circle())
+                .background(LinearGradient(colors: [Color(red: 0.02, green: 0.55, blue: 0.66), Color(red: 0.03, green: 0.18, blue: 0.38)], startPoint: .top, endPoint: .bottom), in: Circle())
             VStack(alignment: .leading, spacing: 1) {
                 Text(author).font(.subheadline.weight(.semibold))
-                Text(item.platform == "x" ? "@\(author.lowercased().filter { !$0.isWhitespace }) · now" : "Now · 🌐")
+                Text(item.platform == "x" ? "@\(author.lowercased().filter { !$0.isWhitespace }) · now" : "Public post")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -695,7 +752,7 @@ struct CopyPostCard<Media: View, Body: View>: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
         case "linkedin":
             let count = text.utf16Count
-            Text(copyFold(text) != nil ? "\(count) characters · the feed shows the first three lines" : "\(count) characters · all of it shows in the feed")
+            Text(copyFold(text) != nil ? "\(count) characters · 3 lines in preview" : "\(count) characters · Fits in the feed")
                 .font(.caption).foregroundStyle(count > 3000 ? .red : .secondary)
         default:
             Text("\(text.utf16Count) characters").font(.caption).foregroundStyle(.secondary)

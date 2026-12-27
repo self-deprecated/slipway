@@ -1,0 +1,20 @@
+[
+  {
+    "batch": "havn-posters",
+    "channel": "Havn",
+    "stage": "preview",
+    "question": "Which poster belongs on the pier?",
+    "hook": "The last ferry now leaves at 23:00. We have one spot next to the ticket booth.",
+    "options": [
+      {"id": "sun", "label": "Golden hour", "description": "Lead with the view.", "media": ["art/golden-hour.webp"]},
+      {"id": "moon", "label": "After dark", "description": "Lead with the time.", "media": ["art/after-dark.webp"]}
+    ]
+  },
+  {
+    "batch": "havn-posters",
+    "channel": "Havn",
+    "question": "Is the boarding time easy to spot?",
+    "hook": "Riders keep arriving at departure time. The gate closes ten minutes earlier.",
+    "media": ["art/boarding-pass.webp"]
+  }
+]

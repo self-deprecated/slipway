@@ -27,34 +27,36 @@ $ slipway deploy dist --name landing -m "Two hero layouts — which reads better
 deployed landing (static) → https://landing--you.slipway.link
 ```
 
-Use **Slipway Cloud** ([slipway.link](https://slipway.link)) with zero setup for static sites, mockups, Yay/Nay cards, and Copy reviews — or **self-host** the dependency-free Node server on your own Tailscale tailnet for full Node server apps, persistent data snapshots, and systemd sandboxing.
+Use **Slipway Cloud** ([slipway.link](https://slipway.link)) for static sites, mockups, Yay/Nay cards and Copy reviews. **Self-host** the dependency-free server to run Node apps, with persistent data snapshots and systemd sandboxing.
 
 ## Visual tour
+
+[Try the Havn example](examples/havn/README.md) to review a ferry booking flow, pick a poster for the pier and edit a late-sailing announcement.
 
 <table>
   <tr>
     <td align="center" width="25%">
-      <img src="docs/assets/iphone-inbox.png" alt="Slipway Inbox on iPhone" width="210" /><br />
-      <sub><strong>Inbox</strong><br />Every agent deploy arrives with a push notification and release message.</sub>
+      <img src="docs/assets/iphone-inbox.png" alt="Slipway inbox with four Havn previews" width="210" /><br />
+      <sub><strong>Inbox</strong><br />Find new builds and previews with unsent drafts.</sub>
     </td>
     <td align="center" width="25%">
-      <img src="docs/assets/iphone-markup.png" alt="Element markup and voice notes on iPhone" width="210" /><br />
-      <sub><strong>Tap-to-Markup</strong><br />Tap any HTML or SVG element, dictate or type what should change.</sub>
+      <img src="docs/assets/iphone-markup.png" alt="A price suggestion on the ferry ticket button" width="210" /><br />
+      <sub><strong>Markup</strong><br />Tap a button or SVG element and say what should change.</sub>
     </td>
     <td align="center" width="25%">
       <img src="docs/assets/iphone-notes.png" alt="Review notes with outlined screenshots" width="210" /><br />
-      <sub><strong>Structured Notes</strong><br />Captures selector, viewport, and an outlined screenshot for your agent.</sub>
+      <sub><strong>Notes</strong><br />Send the selector, viewport and screenshot with each note.</sub>
     </td>
     <td align="center" width="25%">
-      <img src="docs/assets/iphone-yaynay.png" alt="Yay/Nay steering deck on iPhone" width="210" /><br />
-      <sub><strong>Yay / Nay Deck</strong><br />Swipe through pitches, images, clips, or side-by-side choices.</sub>
+      <img src="docs/assets/iphone-yaynay.png" alt="Two illustrated posters for the last ferry" width="210" /><br />
+      <sub><strong>Yay/Nay</strong><br />Compare two directions or vote on one idea at a time.</sub>
     </td>
   </tr>
 </table>
 
 <p align="center">
   <img src="docs/assets/ipad-inspector.png" alt="Slipway on iPad with three-column split view and side-by-side Notes inspector" width="760" /><br />
-  <sub><strong>iPad Split View</strong> — Browse deploys, hover-inspect elements, and review draft notes side by side.</sub>
+  <sub><strong>iPad</strong> · Review the live preview and your draft notes side by side.</sub>
 </p>
 
 ---
@@ -148,7 +150,7 @@ Supports pitches, 1–4 images, clips up to 60 s, live URL/app previews, multipl
 
 ### Copy — collaborative text editing
 
-Draft posts, announcements, or landing copy without ping-ponging paragraphs in chat. You mark up words in place, leave inline instructions (`// …`), or edit directly; each agent revision animates in word-by-word with reasons attached to each change.
+Select words to comment, leave inline instructions (`// …`) or edit directly. Tap a highlighted change to read the agent’s explanation or restore the original words.
 
 ```bash
 slipway copy new launch-post --file post.md --title "Launch announcement" --platform linkedin
