@@ -543,7 +543,7 @@ async function yaynayCommand(positionals: string[], values: Record<string, any>)
     local?.save(result.cards);
     if (values.json) return console.log(JSON.stringify(result, null, 2));
     const batches = [...new Set(result.cards.map((c: { batch: string }) => c.batch))];
-    console.log(`pushed ${result.cards.length} card${result.cards.length === 1 ? "" : "s"} to ${batches.join(", ")} → ${config.cloud ? "Yay/Nay in the Slipway app" : result.deck}`);
+    console.log(`pushed ${result.cards.length} card${result.cards.length === 1 ? "" : "s"} to ${batches.join(", ")} → ${result.deck}`);
     console.log(values.thread || cards.some((c) => c.thread) ? "answers go to the thread as they come" : `no --thread: collect the answers with \`slipway yaynay wait ${batches[0]}\``);
     return;
   }

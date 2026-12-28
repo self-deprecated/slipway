@@ -28,8 +28,9 @@
   #top { position: sticky; top: 0; z-index: 3; background: var(--bg); }
   header { display: flex; align-items: center; gap: 12px; padding: 14px 0 10px; }
   header h1 { font-size: 15px; margin: 0; }
+  header .back { color: var(--muted); text-decoration: none; font-size: 18px; padding: 8px 10px; margin: -8px -10px; }
   header .left { color: var(--muted); font-size: 13px; flex: 1; white-space: nowrap; }
-  .rate { font-size: 12px; color: var(--muted); padding: 4px 10px; border-radius: 99px; border: 1px solid var(--line); white-space: nowrap; }
+  .rate { font-size: 12px; color: var(--muted); padding: 4px 10px; border-radius: 99px; border: 1px solid var(--line); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .rate b { color: var(--text); font-weight: 650; }
 
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; box-shadow: 0 1px 2px #0000000a, 0 8px 24px #00000010; touch-action: pan-y; position: relative; transition: transform .16s ease, opacity .16s ease; }
@@ -133,7 +134,7 @@
   .zoom .prev { left: 12px; } .zoom .next { right: 12px; }
   .zoom .hint { position: absolute; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); transform: translateX(-50%); font-size: 12px; background: #0009; border-radius: 8px; padding: 4px 10px; pointer-events: none; white-space: nowrap; }
   .zoom kbd { color: #ddd; background: #ffffff1a; border-color: #ffffff33; }
-  header .view { min-height: 36px; font-size: 14px; }
+  header .view { flex: none; min-height: 36px; font-size: 14px; }
   /* History: every answer, the latest first. */
   .filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
   .filters button { min-height: 34px; border-radius: 99px; font-size: 14px; padding: 0 12px; }
@@ -161,7 +162,7 @@
 </head>
 <body>
 <div class="wrap" id="top">
-  <header><h1>Yay/Nay</h1><span class="left" id="left"></span><span id="rate" class="rate" hidden></span><button id="view" class="view"></button></header>
+  <header><a class="back" href="./" title="All deploys" aria-label="All deploys">←</a><h1>Yay/Nay</h1><span class="left" id="left"></span><span id="rate" class="rate" hidden></span><button id="view" class="view"></button></header>
   <div id="delivery" class="delivery" role="status" hidden></div>
 </div>
 <div class="wrap" id="main"></div>
@@ -206,8 +207,9 @@ const el = (tag, attrs = {}, ...children) => {
 };
 const kbd = (key) => el("kbd", {}, key);
 
+// Relative, like every link here: Slipway Cloud serves this page under /app.
 async function call(method, route, body) {
-  const res = await fetch(`/yaynay/api/${route}`, {
+  const res = await fetch(`yaynay/api/${route}`, {
     method,
     headers: { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -226,7 +228,7 @@ function toast(text) {
   toastTimer = setTimeout(() => t.classList.remove("show"), 2400);
 }
 
-const media = (c, file) => `/yaynay/api/batches/${encodeURIComponent(c.batch)}/media/${encodeURIComponent(file)}`;
+const media = (c, file) => `yaynay/api/batches/${encodeURIComponent(c.batch)}/media/${encodeURIComponent(file)}`;
 const verdictRoute = (c) => `batches/${encodeURIComponent(c.batch)}/cards/${c.id}/verdict`;
 const hostOf = (url) => { try { return new URL(url).host; } catch { return "link"; } };
 

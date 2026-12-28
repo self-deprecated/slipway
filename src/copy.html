@@ -253,7 +253,7 @@
 <body>
 <header id="top">
   <h1>Slipway</h1>
-  <nav><a href="/">Deploys</a><a href="/yaynay">Yay/Nay</a><a href="/copy" class="on" aria-current="page">Copy</a></nav>
+  <nav><a href="./">Deploys</a><a href="yaynay">Yay/Nay</a><a href="copy" class="on" aria-current="page">Copy</a></nav>
   <button id="helpbtn" class="keys" title="Keyboard shortcuts">Keys <kbd>?</kbd></button>
 </header>
 
@@ -527,9 +527,10 @@ function play(root, segs, n, done) {
 
 // ---------- State ----------
 let asks = 0;           // counts requests, so `receive` can tell a late reply
+// Relative, like every link here: Slipway Cloud serves this page under /app.
 const api = async (method, route, body) => {
   const asked = ++asks;
-  const res = await fetch(`/copy/api/${route}`, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const res = await fetch(`copy/api/${route}`, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || `${res.status}`), { status: res.status });
   return Object.assign(data, { asked });
@@ -824,7 +825,7 @@ function renderMedia() {
   fig._for = item.id + item.media.join();
   fig.textContent = ""; fig.hidden = !item.media.length; fig.className = "n" + item.media.length;
   for (const f of item.media) {
-    const src = `/copy/api/items/${enc(item.id)}/media/${enc(f)}`;
+    const src = `copy/api/items/${enc(item.id)}/media/${enc(f)}`;
     if (/\.(mp4|mov)$/.test(f)) { const v = h("video"); v.src = src; v.controls = true; v.playsInline = true; v.preload = "metadata"; fig.append(v); }
     else { const i = h("img"); i.src = src; i.alt = ""; i.loading = "lazy"; fig.append(i); }
   }

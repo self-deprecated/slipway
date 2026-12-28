@@ -362,6 +362,7 @@ interface ShellOptions {
   description?: string;
   body: string;
   isLanding?: boolean;
+  nav?: string;
   path?: string;
 }
 
@@ -404,8 +405,10 @@ ${opts.isLanding ? '<link rel="preload" as="image" href="/assets/harbor.webp">' 
   <nav aria-label="Main">
     ${opts.isLanding ? `<a href="#tour">Tour</a>
     <a class="wide" href="#self-host">Self-host</a>
-    <a class="wide" href="#faq">FAQ</a>` : `<a href="/support">Support</a><a class="wide" href="/privacy">Privacy</a>`}
-    <a class="github" href="${repo}">GitHub ↗</a>
+    <a class="wide" href="#faq">FAQ</a>
+    <a class="wide" href="${repo}">GitHub</a>
+    <a class="github" href="/app">Sign in</a>` : opts.nav ?? `<a href="/support">Support</a><a class="wide" href="/privacy">Privacy</a>
+    <a class="github" href="${repo}">GitHub ↗</a>`}
   </nav>
 </header>
 ${opts.body}
@@ -550,7 +553,7 @@ export function landingPage(_apiDomain: string) {
       <div>
         <p class="kicker">Get started</p>
         <h2>Send your <em>first build.</em></h2>
-        <p>Start in a terminal with Node 20 or later and a static build in <code>dist/</code>. Sign in on your phone and in the browser with the same Self Deprecated account.</p>
+        <p>Start in a terminal with Node 20 or later and a static build in <code>dist/</code>. Sign in on your phone and in the browser with the same Self Deprecated account. You can also answer Yay/Nay cards and edit copy at <a href="/app">slipway.link/app</a>.</p>
         <p style="margin-top:16px"><a href="${repo}/blob/main/skill/slipway/SKILL.md">Read the agent skill ↗</a></p>
       </div>
       <div class="commands">
@@ -887,6 +890,180 @@ export function previewAuthPage(opts: { app: string; host: string; to: string; c
           status.innerHTML = "<p style='color:#fb7185'>" + err.message + "</p>";
         }
       });
+    </script>`,
+  });
+}
+
+/** Sign-in for the web app. Clerk runs only on this domain, so the app gets a short pass to start its own session with. */
+export function appAuthPage(opts: { state: string; to: string; clerkPublishableKey: string; clerkIssuer: string }) {
+  const fapi = opts.clerkIssuer.replace(/^https?:\/\//, "");
+  return shell({
+    title: "Sign in to Slipway",
+    body: `<main class="doc">
+    <p class="kicker">Slipway Cloud</p>
+    <h1>Sign in</h1>
+    <div class="card">
+      <div id="status"><p>Checking your Self Deprecated session…</p></div>
+      <div id="clerk-mount"></div>
+    </div>
+    </main>
+    <script async crossorigin="anonymous" data-clerk-publishable-key="${esc(opts.clerkPublishableKey)}" src="https://${esc(fapi)}/npm/@clerk/clerk-js@5/dist/clerk.browser.js"></script>
+    <script>
+      window.addEventListener("load", async () => {
+        const status = document.getElementById("status");
+        const say = (text) => { status.innerHTML = "<p></p>"; status.firstChild.textContent = text; };
+        try {
+          await window.Clerk.load();
+          if (!window.Clerk.user) {
+            say("Use the same Self Deprecated account as in the Slipway app.");
+            window.Clerk.mountSignIn(document.getElementById("clerk-mount"), { forceRedirectUrl: location.href });
+            return;
+          }
+          const res = await fetch("/api/app-pass", {
+            method: "POST",
+            headers: { "content-type": "application/json", authorization: "Bearer " + (await window.Clerk.session.getToken()) },
+            body: JSON.stringify({ state: ${js(opts.state)}, to: ${js(opts.to)} }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Sign-in failed");
+          location.replace(data.url);
+        } catch (err) {
+          say("Couldn't sign you in: " + err.message);
+        }
+      });
+    </script>`,
+  });
+}
+
+/** Ends the Clerk session too: with it still open, "Sign in" would go straight back in. */
+export function signOutPage(opts: { home: string; clerkPublishableKey: string; clerkIssuer: string }) {
+  const fapi = opts.clerkIssuer.replace(/^https?:\/\//, "");
+  return shell({
+    title: "Signing out of Slipway",
+    body: `<main class="doc">
+    <h1>Signing out…</h1>
+    <div id="status"></div>
+    </main>
+    <script async crossorigin="anonymous" data-clerk-publishable-key="${esc(opts.clerkPublishableKey)}" src="https://${esc(fapi)}/npm/@clerk/clerk-js@5/dist/clerk.browser.js"></script>
+    <script>
+      window.addEventListener("load", async () => {
+        try {
+          await window.Clerk.load();
+          await window.Clerk.signOut();
+          location.replace(${js(opts.home)});
+        } catch (err) {
+          document.getElementById("status").textContent = "Couldn't sign you out: " + err.message;
+        }
+      });
+    </script>`,
+  });
+}
+
+/** The browser came back from sign-in without the cookie it left with, or too late. */
+export function signInFailedPage() {
+  return shell({
+    title: "Sign in to Slipway",
+    body: `<main class="doc">
+    <h1>That sign-in didn’t finish</h1>
+    <p>It took longer than a minute to come back, or this browser blocks cookies for slipway.link.</p>
+    <p><a class="btn" href="/app">Try again</a></p>
+    </main>`,
+  });
+}
+
+export interface HomeApp {
+  name: string;
+  url: string;
+  updated: string;
+  expiresAt?: string;
+  release: { id: string; message?: string; subject?: string; agent?: string; path?: string };
+  unseen: boolean;
+  notes: { draft: number; sent: number };
+}
+
+export interface HomeCopy {
+  id: string;
+  title?: string;
+  unseen: boolean;
+  drafts: number;
+  withAgent: boolean;
+  approved?: unknown;
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function span(ms: number) {
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h`;
+  return `${Math.round(minutes / 1440)} days`;
+}
+
+/** The web app's first page: what waits for an answer, then every preview. */
+export function appHomePage(opts: { cards: number; copy: HomeCopy[]; apps: HomeApp[]; now: number }) {
+  const { cards, copy, apps, now } = opts;
+  const waiting = copy.filter((c) => !c.approved && !c.withAgent);
+  const copyState = (c: HomeCopy) =>
+    c.approved ? "approved" : c.withAgent ? "with the agent" : c.unseen ? "new revision" : c.drafts ? count(c.drafts, "unsent change") : "ready for your markup";
+  const preview = (a: HomeApp) => {
+    const path = a.release.path?.startsWith("/") ? a.release.path : "";
+    const said = a.release.message ?? a.release.subject;
+    const meta = [
+      a.release.agent,
+      `${span(now - Date.parse(a.updated))} ago`,
+      a.notes.draft ? count(a.notes.draft, "unsent note") : "",
+      a.notes.sent ? `${count(a.notes.sent, "note")} with the agent` : "",
+      a.expiresAt ? `expires in ${span(Date.parse(a.expiresAt) - now)}` : "",
+    ].filter(Boolean);
+    return `<li>${a.unseen ? '<span class="new">New</span>' : ""}<a href="${esc(a.url + path)}" target="_blank" rel="noopener" data-app="${esc(a.name)}" data-release="${esc(a.release.id)}">${esc(a.name)}</a>
+      ${said ? `<p>${esc(said)}</p>` : ""}<small>${esc(meta.join(" · "))}</small></li>`;
+  };
+  return shell({
+    title: "Slipway",
+    description: "Your previews, Yay/Nay cards and copy.",
+    nav: `<a href="/app" aria-current="page">Previews</a><a href="/app/yaynay">Yay/Nay</a><a href="/app/copy">Copy</a>
+    <form method="post" action="/app/sign-out"><button class="github">Sign out</button></form>`,
+    body: `<style>
+      .app { width: min(var(--width), 860px); margin: 32px auto 90px }
+      .app h1 { font-size: clamp(38px, 5vw, 54px); margin-bottom: 24px }
+      .app h2 { font-size: 30px; margin: 44px 0 8px }
+      .app ul { list-style: none; padding: 0 }
+      .app li { padding: 18px 0; border-top: 1px solid var(--line) }
+      .app li a { font-weight: 650; font-size: 18px }
+      .app li p { margin-top: 4px; color: var(--paper) }
+      .app small { display: block; margin-top: 4px; color: var(--mist); font-size: 14px }
+      .app .new { font: 600 11px var(--mono); color: var(--deep); background: var(--gold); border-radius: 99px; padding: 3px 9px; margin-right: 10px; vertical-align: 2px }
+      .app .hint { margin-top: 28px; font-size: 15px }
+      .site nav form { display: flex }
+      .site nav [aria-current] { color: var(--foam) }
+      .site nav a, .site nav button { white-space: nowrap }
+      @media (max-width: 650px) {
+        header.site { flex-wrap: wrap; padding-top: 18px; gap: 8px }
+        header.site nav { width: 100%; justify-content: space-between; font-size: 15px }
+        header.site nav a:first-child:not(:last-child) { display: inline }
+        .app { margin-top: 24px }
+      }
+    </style>
+    <main class="app">
+      <h1>${cards || waiting.length ? "Waiting for you" : "All caught up"}</h1>
+      ${cards || copy.length ? `<ul>
+        ${cards ? `<li><a href="/app/yaynay">Yay/Nay</a><small>${count(cards, "card")} to answer</small></li>` : ""}
+        ${[...waiting, ...copy.filter((c) => !waiting.includes(c))].map((c) => `<li><a href="/app/copy?item=${encodeURIComponent(c.id)}">${esc(c.title || c.id)}</a><small>Copy · ${copyState(c)}</small></li>`).join("")}
+      </ul>` : ""}
+      <h2>Previews</h2>
+      ${apps.length ? `<ul>${apps.map(preview).join("")}</ul>
+      <p class="hint">To tap an element and send a note about it, open the preview in the iPhone or iPad app.</p>` : `<p>Nothing deployed yet. <a href="/#setup">Set up the CLI</a> and your agent’s first preview appears here.</p>`}
+    </main>
+    <script>
+      // Opening a preview marks it seen, here and in the app.
+      for (const link of document.querySelectorAll("[data-app]")) {
+        link.addEventListener("click", () => {
+          link.parentNode.querySelector(".new")?.remove();
+          fetch("/app/api/apps/" + link.dataset.app + "/seen", {
+            method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ release: link.dataset.release }),
+          }).catch(() => {});
+        });
+      }
     </script>`,
   });
 }

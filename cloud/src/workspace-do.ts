@@ -32,6 +32,7 @@ import {
   type Note,
   NOTE_ID_RE,
   previewHost,
+  SIGN_IN_AGAIN,
   R2_DELETE_MS,
   type ReleaseMeta,
   SHA256_RE,
@@ -233,6 +234,11 @@ export class WorkspaceDO extends DurableObject<Env> {
 
   private appUrl(app: string, wsSlug: string) {
     return `https://${previewHost(app, wsSlug, this.env.PREVIEW_DOMAIN)}`;
+  }
+
+  /** A page of the web app, for a link the reviewer opens in a browser. */
+  private webUrl(page: string) {
+    return `https://${this.env.PREVIEW_DOMAIN}/app/${page}`;
   }
 
   private serverUrl() {
@@ -570,6 +576,10 @@ export class WorkspaceDO extends DurableObject<Env> {
       if (path.startsWith("/internal/")) return await this.handleInternal(req, url);
 
       const caller = this.readCaller(req);
+      // A browser stays signed in for hours. Once the account is deleted, its open tabs must not start the workspace again.
+      if (req.headers.has("x-slipway-session") && this.getMeta("slug") !== caller.workspaceSlug) {
+        throw new HttpError(401, SIGN_IN_AGAIN);
+      }
       await this.ensureSeeded(caller.workspaceId, caller.workspaceSlug);
       return await this.handleApi(req, url, caller);
     } catch (err) {
@@ -1416,15 +1426,27 @@ export class WorkspaceDO extends DurableObject<Env> {
 
     if (id && (method === "GET" || method === "HEAD")) {
       if (!MEDIA_RE.test(id)) throw new HttpError(404, `no media ${id}`);
-      const obj = await this.env.BLOBS.get(key(id));
-      if (!obj) throw new HttpError(404, `no media ${id} in batch ${batchName}`);
-      const ext = id.slice(id.lastIndexOf("."));
       const headers = new Headers({
-        "content-type": MEDIA_TYPES[ext] ?? "application/octet-stream",
+        "content-type": MEDIA_TYPES[id.slice(id.lastIndexOf("."))] ?? "application/octet-stream",
         "cache-control": "private, max-age=86400",
-        "content-length": String(obj.size),
         "accept-ranges": "bytes",
       });
+      // Safari plays a video only from a server that answers ranges.
+      const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.get("range") ?? "");
+      const size = range && (await this.env.BLOBS.head(key(id)))?.size;
+      if (range && size) {
+        const start = Number(range[1]);
+        const end = Math.min(range[2] ? Number(range[2]) : size - 1, size - 1);
+        if (start > end) return new Response(null, { status: 416, headers: { "content-range": `bytes */${size}` } });
+        const part = await this.env.BLOBS.get(key(id), { range: { offset: start, length: end - start + 1 } });
+        if (!part) throw new HttpError(404, `no media ${id} in batch ${batchName}`);
+        headers.set("content-range", `bytes ${start}-${end}/${size}`);
+        headers.set("content-length", String(end - start + 1));
+        return new Response(method === "HEAD" ? null : part.body, { status: 206, headers });
+      }
+      const obj = await this.env.BLOBS.get(key(id));
+      if (!obj) throw new HttpError(404, `no media ${id} in batch ${batchName}`);
+      headers.set("content-length", String(obj.size));
       return new Response(method === "HEAD" ? null : obj.body, { headers });
     }
 
@@ -1579,7 +1601,7 @@ export class WorkspaceDO extends DurableObject<Env> {
         this.writeCopy(item);
       });
       this.notifyRevision(item);
-      return jsonResponse({ ...this.copyView(item), route: item.thread }, 201);
+      return jsonResponse({ ...this.copyView(item), route: item.thread, page: this.webUrl(`copy?item=${item.id}`) }, 201);
     }
     const id = copy.checkId(name);
     if (action === "media") return this.reviewMedia(req, caller, "copy", id, file);
@@ -1835,7 +1857,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       return jsonResponse(
         {
           cards: checked.map(({ batch, card }) => ({ batch, id: card.id, ref: card.ref, route: card.thread })),
-          deck: `${this.serverUrl()}/yaynay`,
+          deck: this.webUrl("yaynay"),
         },
         201,
       );

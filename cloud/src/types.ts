@@ -23,6 +23,7 @@ export interface Env {
 }
 
 export const VERSION = "0.1.0";
+export const SIGN_IN_AGAIN = "Your sign-in has ended. Reload the page to sign in again.";
 export const KEEP_RELEASES = 5;
 export const DEFAULT_APP_TTL_S = 14 * 86_400; // 14 days unless pinned
 export const YAYNAY_MEDIA_TTL_MS = 7 * 86_400_000; // 7 days after batch finished

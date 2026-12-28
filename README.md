@@ -109,7 +109,7 @@ Slipway automatically detects common build outputs:
 
 ### Replies to coding sessions
 
-The CLI defaults to Slipway Cloud. Use `slipway login` with the same account as the phone app. Any agent can collect replies with `slipway yaynay wait` or `slipway copy wait`.
+The CLI defaults to Slipway Cloud. Use `slipway login` with the same account as the phone app. In a browser, [slipway.link/app](https://slipway.link/app) lists your previews and opens Yay/Nay and Copy. Any agent can collect replies with `slipway yaynay wait` or `slipway copy wait`.
 
 For automatic replies, [install Switchyard and configure a local policy](docs/self-hosting.md#standalone-coding-sessions) on the machine running the agent. Enable only the agents and folders you want to receive follow-ups. Run the connector there in another terminal or as a user service.
 

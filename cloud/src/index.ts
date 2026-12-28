@@ -1,9 +1,10 @@
-import { clerkVerifier, sha256Hex, signToken, verifyToken } from "./crypto";
+import { copyHtml, yaynayHtml } from "./app-pages";
+import { clerkVerifier, randomBase64Url, sha256Hex, signToken, verifyToken } from "./crypto";
 import { DirectoryDO } from "./directory-do";
-import { cliAuthPage, landingPage, previewAuthPage, privacyPage, supportPage } from "./pages";
+import { appAuthPage, appHomePage, cliAuthPage, landingPage, previewAuthPage, privacyPage, signInFailedPage, signOutPage, supportPage } from "./pages";
 import { RelayDO } from "./relay-do";
 import { serveSiteAsset } from "./site-assets";
-import { type Caller, type Env, HttpError, jsonResponse, NAME_RE, parsePreviewHost, parseUserHost, previewHost } from "./types";
+import { type Caller, type Env, HttpError, jsonResponse, NAME_RE, parsePreviewHost, parseUserHost, previewHost, SIGN_IN_AGAIN } from "./types";
 import { WorkspaceDO } from "./workspace-do";
 
 export { DirectoryDO, RelayDO, WorkspaceDO };
@@ -247,6 +248,126 @@ function safeRedirectPath(raw: string): string {
   return raw;
 }
 
+// --- Web app (`slipway.link/app`) ------------------------------------------
+// People sign in with Clerk on API_DOMAIN and come back with a one-minute pass, good only in the browser that asked
+// for it (`state`). It starts a session cookie here. `__Host-` keeps previews from setting these cookies, but
+// *.slipway.link counts as the same site, so SameSite doesn't stop a preview's requests: `fromApp` does.
+
+const APP_COOKIE = "__Host-slipway-app";
+const STATE_COOKIE = "__Host-slipway-state";
+const APP_SESSION_S = 12 * 3600;
+
+type AppSession = { kind: "app"; workspaceId: string; workspaceSlug: string; person: string; exp: number };
+type AppPass = Omit<AppSession, "kind"> & { kind: "app-pass"; state: string; to: string };
+
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+const setCookie = (name: string, value: string, maxAge: number) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+
+/** Where to go after sign-in: a page of the web app, whatever was asked for. */
+function appPath(raw: unknown): string {
+  return typeof raw === "string" && /^\/app(\/(yaynay|copy))?(\?[^#\s]*)?$/.test(raw) ? raw : "/app";
+}
+
+function html(body: string, status = 200): Response {
+  return new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+}
+
+/** Browsers name the origin of every change and WebSocket; a plain read from the page itself may leave it out. */
+function fromApp(req: Request, url: URL): boolean {
+  const origin = req.headers.get("origin");
+  return origin === null ? req.method === "GET" || req.method === "HEAD" : origin === url.origin;
+}
+
+function workspaceApi(env: Env, caller: Caller, path: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  headers.set("x-slipway-caller", JSON.stringify(caller));
+  return workspaceStub(env, caller.workspaceId).fetch(`https://ws.internal/api/${path}`, { ...init, headers });
+}
+
+async function handleApp(req: Request, env: Env, url: URL): Promise<Response> {
+  const res = await routeApp(req, env, url);
+  const out = new Response(res.body, res);
+  out.headers.set("x-frame-options", "DENY");
+  out.headers.set("x-content-type-options", "nosniff");
+  out.headers.set("cross-origin-resource-policy", "same-origin");
+  out.headers.set("referrer-policy", "same-origin");
+  return out;
+}
+
+async function routeApp(req: Request, env: Env, url: URL): Promise<Response> {
+  const path = url.pathname.replace(/^\/app\/?/, "");
+  const cookies = parseCookies(req.headers.get("cookie"));
+  const secret = cookieSecret(env);
+  const found = cookies[APP_COOKIE] ? await verifyToken<AppSession>(cookies[APP_COOKIE], secret) : null;
+  const session = found?.kind === "app" ? found : null;
+  const read = req.method === "GET" || req.method === "HEAD";
+
+  if (path === "auth" && read) {
+    const pass = await verifyToken<AppPass>(url.searchParams.get("pass") ?? "", secret);
+    if (pass?.kind !== "app-pass" || pass.state !== cookies[STATE_COOKIE]) {
+      // Another tab may have finished signing in already.
+      return session ? Response.redirect(`${url.origin}/app`, 302) : html(signInFailedPage(), 400);
+    }
+    const { workspaceId, workspaceSlug, person } = pass;
+    const started: AppSession = { kind: "app", workspaceId, workspaceSlug, person, exp: nowSeconds() + APP_SESSION_S };
+    const headers = new Headers({ location: pass.to, "cache-control": "no-store" });
+    headers.append("set-cookie", setCookie(APP_COOKIE, await signToken(started, secret), APP_SESSION_S));
+    headers.append("set-cookie", setCookie(STATE_COOKIE, "", 0));
+    return new Response(null, { status: 302, headers });
+  }
+
+  const api = /^(?:(yaynay|copy)\/api\/(.+)|api\/(apps\/[^/]+\/seen))$/.exec(path);
+  if ((api || path === "sign-out") && !fromApp(req, url)) return jsonResponse({ error: "changes come from the page itself" }, 403);
+
+  if (path === "sign-out" && req.method === "POST") {
+    return new Response(null, {
+      status: 303,
+      headers: { location: `https://${env.API_DOMAIN}/auth/sign-out`, "set-cookie": setCookie(APP_COOKIE, "", 0), "cache-control": "no-store" },
+    });
+  }
+
+  if (!session) {
+    if (api || !read) return jsonResponse({ error: SIGN_IN_AGAIN }, 401);
+    return signInToApp(env, url, cookies[STATE_COOKIE]);
+  }
+
+  const { person, workspaceId, workspaceSlug } = session;
+  const caller: Caller = { workspaceId, workspaceSlug, id: `clerk:${person}`, name: person, owner: true, person };
+  if (api) {
+    const headers = new Headers(req.headers);
+    headers.delete("cookie");
+    headers.set("x-slipway-session", "1");
+    return workspaceApi(env, caller, `${api[3] ?? `${api[1]}/${api[2]}`}${url.search}`, { method: req.method, headers, body: read ? undefined : req.body });
+  }
+  if (!read) return jsonResponse({ error: "not found" }, 404);
+  if (path === "yaynay") return html(yaynayHtml);
+  if (path === "copy") return html(copyHtml);
+  if (path !== "") return Response.redirect(`${url.origin}/app`, 302);
+
+  const parts = await Promise.all(
+    ["yaynay/deck", "copy/items", "inbox"].map((p) => workspaceApi(env, caller, p, { headers: { "x-slipway-session": "1" } })),
+  );
+  if (parts.some((res) => res.status === 401)) return signInToApp(env, url, cookies[STATE_COOKIE]);
+  const failed = parts.find((res) => !res.ok);
+  if (failed) throw new Error(`web app home: ${failed.status} ${await failed.text()}`);
+  const [deck, copy, apps] = (await Promise.all(parts.map((res) => res.json()))) as any[];
+  return html(appHomePage({ cards: deck.cards.length, copy, apps, now: Date.now() }));
+}
+
+/** Off to Clerk, and back to the page asked for. A second tab shares the first one's state, so both can finish. */
+function signInToApp(env: Env, url: URL, known?: string): Response {
+  const state = known && /^[\w-]{20,64}$/.test(known) ? known : randomBase64Url(24);
+  const to = encodeURIComponent(appPath(url.pathname + url.search));
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location: `https://${env.API_DOMAIN}/auth/app?state=${state}&to=${to}`,
+      "set-cookie": setCookie(STATE_COOKIE, state, 3600),
+      "cache-control": "no-store",
+    },
+  });
+}
+
 // --- Control plane (`slipway.selfdep.com`) ---------------------------------
 
 async function handleControlPlane(req: Request, env: Env, url: URL): Promise<Response> {
@@ -295,6 +416,31 @@ async function handleControlPlane(req: Request, env: Env, url: URL): Promise<Res
       }),
       { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } },
     );
+  }
+
+  // Sign-in for the web app on slipway.link, where Clerk doesn't run.
+  const clerk = { clerkPublishableKey: env.CLERK_PUBLISHABLE_KEY, clerkIssuer: env.CLERK_ISSUER };
+  if (path === "/auth/app" && req.method === "GET") {
+    return html(appAuthPage({ ...clerk, state: url.searchParams.get("state") ?? "", to: appPath(url.searchParams.get("to")) }));
+  }
+  if (path === "/auth/sign-out" && req.method === "GET") {
+    return html(signOutPage({ ...clerk, home: `https://${env.PREVIEW_DOMAIN}/` }));
+  }
+  if (path === "/api/app-pass" && req.method === "POST") {
+    const caller = await authenticateApi(req, env);
+    if (!caller?.person) return jsonResponse({ error: "sign in with your Self Deprecated account first" }, 401);
+    const { state, to } = (await req.json()) as { state?: unknown; to?: unknown };
+    if (typeof state !== "string" || !/^[\w-]{20,64}$/.test(state)) return jsonResponse({ error: "start from slipway.link/app" }, 400);
+    // A first visit sets the workspace up; a session only opens one that exists.
+    const ready = await workspaceApi(env, caller, "version");
+    if (!ready.ok) return ready;
+    const { workspaceId, workspaceSlug, person } = caller;
+    const pass: AppPass = { kind: "app-pass", workspaceId, workspaceSlug, person, state, to: appPath(to), exp: nowSeconds() + 60 };
+    return jsonResponse({ url: `https://${env.PREVIEW_DOMAIN}/app/auth?pass=${await signToken(pass, cookieSecret(env))}` });
+  }
+  // Links handed out before the web app had a home (and guesses) lead to it.
+  if (req.method === "GET" && /^\/(app|yaynay|copy)$/.test(path)) {
+    return Response.redirect(`https://${env.PREVIEW_DOMAIN}${path === "/app" ? "" : "/app"}${path}${url.search}`, 302);
   }
 
   // CLI device-code login endpoints
@@ -408,6 +554,8 @@ export default {
           const asset = serveSiteAsset(url.pathname, req);
           if (asset) return asset;
         }
+        if (url.pathname === "/app" || url.pathname.startsWith("/app/")) return await handleApp(req, env, url);
+        if (["/login", "/signin", "/sign-in"].includes(url.pathname)) return Response.redirect(`${url.origin}/app`, 302);
         if (url.pathname === "/privacy") {
           return new Response(privacyPage(), { headers: { "content-type": "text/html; charset=utf-8" } });
         }
