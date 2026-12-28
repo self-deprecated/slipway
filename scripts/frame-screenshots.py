@@ -27,7 +27,7 @@ SCENES = [
     ("preview", "Live previews", "Try the build", "on your {device}."),
     ("notes", "Notes", "Send feedback", "with screenshots."),
     ("decision", "Yay/Nay", "Give an answer", "with a swipe."),
-    ("copy", "Copy · Self-hosted", "See the edit.", "Read the reason."),
+    ("copy", "Copy", "See the edit.", "Read the reason."),
     ("inbox", "Inbox", "Every preview", "in one place."),
 ]
 
