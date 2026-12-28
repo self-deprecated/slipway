@@ -1,0 +1,42 @@
+{
+  "originHash" : "449dde680308035a525586c10270cf4b21f6a1e37d92d650a85e56051615360e",
+  "pins" : [
+    {
+      "identity" : "clerk-ios",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/clerk/clerk-ios",
+      "state" : {
+        "revision" : "a8f0b9ff10995fa2ae985914bdf1a9d1cbf93ff6",
+        "version" : "1.8.2"
+      }
+    },
+    {
+      "identity" : "nuke",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/kean/Nuke",
+      "state" : {
+        "revision" : "e548f7a430834410469ca4fb76d2b2bbb761f28d",
+        "version" : "14.0.2"
+      }
+    },
+    {
+      "identity" : "phonenumberkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/PhoneNumberKit/PhoneNumberKit",
+      "state" : {
+        "revision" : "485c9e190406e61f5a34124ba21975e1b4386107",
+        "version" : "5.1.1"
+      }
+    },
+    {
+      "identity" : "purchases-ios-spm",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/RevenueCat/purchases-ios-spm",
+      "state" : {
+        "revision" : "69e37f3889bda4f0efebd58fe50336b87bdc1198",
+        "version" : "5.115.1"
+      }
+    }
+  ],
+  "version" : 3
+}

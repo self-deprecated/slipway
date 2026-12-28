@@ -5,6 +5,10 @@ project:
   dir: ios
   xcodegen: project.yml
   scheme: Slipway
+# XcodeGen makes a new project each time, which would take the newest Swift packages. This pins them; to update, copy
+# back the Package.resolved of a build without this step.
+pre:
+  - mkdir -p ios/Slipway.xcodeproj/project.xcworkspace/xcshareddata/swiftpm && cp ios/Package.resolved ios/Slipway.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
 check: {test: false}
 # Not part of the app. src/ (the server and CLI, a few hundred KB) is uploaded: scripts/ios-e2e.sh runs it.
 ignore:
