@@ -1,4 +1,6 @@
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** JSON for an inline script: a `</script>` inside a value must not end it. */
+const js = (value: unknown) => JSON.stringify(value).replace(/</g, "\\u003c");
 const repo = "https://github.com/self-deprecated/slipway";
 
 const SHARED_CSS = `
@@ -803,7 +805,7 @@ export function cliAuthPage(opts: { code: string; clerkPublishableKey: string; c
     </main>
     <script async crossorigin="anonymous" data-clerk-publishable-key="${esc(opts.clerkPublishableKey)}" src="https://${esc(fapi)}/npm/@clerk/clerk-js@5/dist/clerk.browser.js"></script>
     <script>
-      const code = ${JSON.stringify(opts.code)};
+      const code = ${js(opts.code)};
       window.addEventListener("load", async () => {
         const status = document.getElementById("status");
         const mount = document.getElementById("clerk-mount");
@@ -861,8 +863,8 @@ export function previewAuthPage(opts: { app: string; host: string; to: string; c
     </main>
     <script async crossorigin="anonymous" data-clerk-publishable-key="${esc(opts.clerkPublishableKey)}" src="https://${esc(fapi)}/npm/@clerk/clerk-js@5/dist/clerk.browser.js"></script>
     <script>
-      const app = ${JSON.stringify(opts.app)};
-      const to = ${JSON.stringify(opts.to)};
+      const app = ${js(opts.app)};
+      const to = ${js(opts.to)};
       window.addEventListener("load", async () => {
         const status = document.getElementById("status");
         const mount = document.getElementById("clerk-mount");
