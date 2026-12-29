@@ -144,15 +144,35 @@ run `chmod -R u+w` on the app's `data` directory after such a restore.
 
 Slipway Cloud uses `slipway connect` on your computer. A self-hosted server handles delivery itself.
 Both can send Copy and Yay/Nay replies to Claude Code, Codex, Copilot CLI, GitHub Copilot in VS Code,
-Gemini CLI, Antigravity CLI, Cursor, OpenCode, Pi and T3 Code. This is optional.
+Gemini CLI, Antigravity CLI, Cursor, Grok Build, OpenCode, Pi and T3 Code. This is optional.
 Without it, omit `--thread` and use `slipway copy wait` or `slipway yaynay wait` from any agent.
 
-1. Install `@self-deprecated/switchyard` 0.2.2 (Node 22.13 or newer). From a
-   [Switchyard](https://github.com/self-deprecated/switchyard) checkout at that version, run `npm ci && npm pack`, then install the resulting tarball with
-   `npm install -g ./self-deprecated-switchyard-0.2.2.tgz`.
-2. Run the connector or server as the user who runs the coding tools. Make `switchyard` and the agent
-   CLIs available on its `PATH`, or set `SLIPWAY_AGENT_BIN` to the adapter executable's full path.
-3. Create `~/.config/slipway/agents.json` (or set `SLIPWAY_AGENT_POLICY` to its path). This
+The quickest way is to ask your coding agent. It asks which agents and projects to allow before it changes anything:
+
+```text
+Set up Switchyard for Slipway on this computer. Follow the instructions at
+https://raw.githubusercontent.com/self-deprecated/switchyard/main/docs/agent-setup.md
+Ask me which agents and projects to allow before you change anything.
+```
+
+Or do it yourself:
+
+1. Install [Switchyard](https://github.com/self-deprecated/switchyard) with Node 22.13 or newer, as the user who runs the coding tools:
+
+   ```sh
+   npm install -g @self-deprecated/switchyard
+   ```
+
+2. For Copilot CLI, Cursor, Pi or OpenCode 1, add the extension that lets open sessions take messages, then restart the agent.
+   Antigravity on Linux needs [a setting](https://github.com/self-deprecated/switchyard/blob/main/docs/agents.md) instead. The other agents need nothing.
+
+   ```sh
+   switchyard install cursor     # or copilot, pi, opencode
+   ```
+
+3. Run the connector or server as that same user. Make `switchyard` and the agent CLIs available on its `PATH`, or set
+   `SLIPWAY_AGENT_BIN` to the full path of `switchyard`.
+4. Create `~/.config/slipway/agents.json` (or set `SLIPWAY_AGENT_POLICY` to its path). This
    example allows follow-ups in two agents for a single project. Replace the path with yours.
 
 ```json
@@ -167,7 +187,7 @@ Without it, omit `--thread` and use `slipway copy wait` or `slipway yaynay wait`
 Only enable this for trusted Slipway users and tokens. On self-hosted servers a token
 can choose the destination. On Cloud the submitting CLI binds the destination locally. The adapter checks visibility and permissions on each send. It
 keeps receipts and review text locally under the local Slipway data directory in `adapters/`.
-It does not pair with 10 & 2 or install hooks. Managed 10 & 2 installations are excluded.
+It does not pair with 10 & 2, and installs no extension by itself. Managed 10 & 2 installations are excluded.
 
 Run discovery on the **agent machine** with the same environment as the service. It lists
 local sessions and never exposes them through the Slipway API. Use the exact ID of the
@@ -184,10 +204,9 @@ An explicit `t3:<id>` uses Switchyard instead, with the same project restriction
 pending prompt checks as other agents. Enable `t3` in the policy to use this route.
 `SLIPWAY_T3_BIN` overrides the T3 CLI for both routes. A failed send never switches routes.
 
-The other prefixes are `copilot`, `vscode`, `gemini`, `antigravity`, `cursor`, `opencode` and `pi`. A card's own
-`thread` overrides the batch default. Open sessions depend on the same features as in
-10 & 2, including its Pi and Copilot extensions and OpenCode plugin where applicable.
-Some agents can only resume a closed session or need a different permission ceiling.
+The other prefixes are `copilot`, `vscode`, `gemini`, `antigravity`, `cursor` (Grok Build too), `opencode` and `pi`. A card's own
+`thread` overrides the batch default. Every agent but Gemini CLI can take a reply in a session that's open.
+[What each agent needs, and its limits](https://github.com/self-deprecated/switchyard/blob/main/docs/agents.md).
 If a question or approval blocks delivery, resolve it in the agent. If the adapter cannot
 confirm a send, check the session before submitting the feedback again. Retrying the
 same operation checks its saved receipt and avoids repeating an uncertain send.
