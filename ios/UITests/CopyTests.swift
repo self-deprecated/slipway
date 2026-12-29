@@ -43,6 +43,7 @@ final class CopyTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Too salesy"].exists, "a new comment offers quick replies")
         field.tap()
+        app.dismissKeyboardTip()
         field.typeText("Too formal")
         XCTAssertFalse(app.buttons["Too salesy"].exists, "quick replies go once something's typed, so a tap can't replace it")
         XCTAssertTrue(text.isHittable, "the comment is written in the bar: the text stays in view")

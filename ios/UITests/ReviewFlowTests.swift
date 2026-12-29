@@ -28,7 +28,7 @@ final class ReviewFlowTests: XCTestCase {
         let address = app.textFields["serverAddress"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))
         address.tap()
-        dismissKeyboardTip()
+        app.dismissKeyboardTip()
         address.typeText(server)
         app.textFields["pairingCode"].tap()
         app.textFields["pairingCode"].typeText("WRONG234")
@@ -155,7 +155,7 @@ final class ReviewFlowTests: XCTestCase {
     private func saveDraft(_ text: String, capture name: String? = nil) {
         XCTAssertTrue(noteText.waitForExistence(timeout: 10))
         noteText.tap()
-        dismissKeyboardTip()
+        app.dismissKeyboardTip()
         noteText.typeText(text)
         if app.buttons["Done"].firstMatch.isHittable { app.buttons["Done"].firstMatch.tap() }
         if let name { snap(name) }
@@ -176,16 +176,19 @@ final class ReviewFlowTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10), "inbox shows \(appName)")
     }
 
-    /// A fresh Simulator's keyboard first offers a swipe-typing tip over the sheet.
-    private func dismissKeyboardTip() {
-        let tip = app.buttons["Continue"]
-        if tip.waitForExistence(timeout: 2) { tip.tap() }
-    }
-
     private func snap(_ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+}
+
+extension XCUIApplication {
+    /// A fresh Simulator's keyboard first offers a swipe-typing tip. Left up, it goes by itself later, and the keyboard
+    /// with it for a moment, which moves whatever sits on the keyboard.
+    func dismissKeyboardTip() {
+        let tip = buttons["Continue"]
+        if tip.waitForExistence(timeout: 2) { tip.tap() }
     }
 }
