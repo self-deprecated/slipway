@@ -111,6 +111,10 @@ targets:
         product: RevenueCat
       - package: RevenueCat
         product: RevenueCatUI
+    postBuildScripts:
+      - name: Name Slipway on Clerk's sign-in screen
+        script: bash "$SRCROOT/sign-in-words.sh"
+        basedOnDependencyAnalysis: false
 
   # Decrypts what a server sent through the relay (Shared/PushStore.swift) and shows it instead of the generic alert.
   SlipwayNotifications:
